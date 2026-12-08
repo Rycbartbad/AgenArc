@@ -223,12 +223,13 @@ class TestExecutionEngine:
         operator = engine.get_operator(llm_node)
         assert operator is None
 
-    def test_execute_without_graph_raises(self):
+    @pytest.mark.asyncio
+    async def test_execute_without_graph_raises(self):
         """Test execute raises if no graph loaded."""
         engine = ExecutionEngine()
 
         with pytest.raises(RuntimeError, match="No graph loaded"):
-            asyncio.get_event_loop().run_until_complete(engine.execute())
+            await engine.execute()
 
     @pytest.mark.asyncio
     async def test_execute_sync_mode(self):
