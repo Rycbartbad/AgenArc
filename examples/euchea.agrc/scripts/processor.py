@@ -9,10 +9,7 @@ euchea - PDF→代码生成助手 核心处理模块
 5. 解析AI响应并保存为文件
 """
 
-import os
 import re
-import sys
-import importlib
 from pathlib import Path
 
 # ==================== 配置 ====================
@@ -45,9 +42,9 @@ def _find_all_source_files():
 
 def pdf_to_markdown(pdf_path):
     """将PDF转换为Markdown文本（多引擎回退）"""
-    engines = []
     try:
         from markitdown import MarkItDown
+
         md = MarkItDown()
         result = md.convert(str(pdf_path))
         if result and result.text_content:
@@ -59,6 +56,7 @@ def pdf_to_markdown(pdf_path):
 
     try:
         import pdfplumber
+
         with pdfplumber.open(pdf_path) as pdf:
             pages = []
             for page in pdf.pages:
@@ -73,6 +71,7 @@ def pdf_to_markdown(pdf_path):
 
     try:
         import fitz
+
         doc = fitz.open(str(pdf_path))
         pages = [page.get_text() for page in doc]
         doc.close()
@@ -82,15 +81,12 @@ def pdf_to_markdown(pdf_path):
     except Exception as e:
         print(f"[euchea] PyMuPDF 失败: {e}")
 
-    return (
-        f"[PDF转换失败: {pdf_path.name}]\n"
-        f"请安装依赖: uv pip install markitdown\n"
-    )
+    return f"[PDF转换失败: {pdf_path.name}]\n请安装依赖: uv pip install markitdown\n"
 
 
 def read_source_file(file_path):
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except Exception as e:
         return f"// 读取失败: {e}"
@@ -163,14 +159,58 @@ def parse_response_and_save(response_text):
     in_block = False
     code_lines = []
 
-    _VALID_EXTS = frozenset((
-        ".cpp", ".c", ".h", ".hpp", ".cxx", ".hxx", ".cc", ".c++", ".h++", ".inl", ".ipp",
-        ".py", ".java", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".cs",
-        ".swift", ".kt", ".kts", ".gradle", ".xml", ".json", ".yaml", ".yml",
-        ".toml", ".ini", ".cfg", ".cmake", ".txt", ".md", ".sh", ".bat",
-        ".ps1", ".css", ".html", ".vue", ".svelte", ".sql", ".proto",
-        ".sln", ".vcxproj", ".props", ".env", ".gitignore",
-    ))
+    _VALID_EXTS = frozenset(
+        (
+            ".cpp",
+            ".c",
+            ".h",
+            ".hpp",
+            ".cxx",
+            ".hxx",
+            ".cc",
+            ".c++",
+            ".h++",
+            ".inl",
+            ".ipp",
+            ".py",
+            ".java",
+            ".js",
+            ".ts",
+            ".jsx",
+            ".tsx",
+            ".rs",
+            ".go",
+            ".cs",
+            ".swift",
+            ".kt",
+            ".kts",
+            ".gradle",
+            ".xml",
+            ".json",
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".ini",
+            ".cfg",
+            ".cmake",
+            ".txt",
+            ".md",
+            ".sh",
+            ".bat",
+            ".ps1",
+            ".css",
+            ".html",
+            ".vue",
+            ".svelte",
+            ".sql",
+            ".proto",
+            ".sln",
+            ".vcxproj",
+            ".props",
+            ".env",
+            ".gitignore",
+        )
+    )
 
     def _is_file_line(text):
         if not text or "." not in text:

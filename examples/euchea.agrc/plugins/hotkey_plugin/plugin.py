@@ -6,9 +6,11 @@ Ported from examples/euchea/euchea_serve.py into a self-contained event plugin.
 """
 
 import asyncio
+import contextlib
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 
 class HotkeyPlugin:
@@ -28,17 +30,17 @@ class HotkeyPlugin:
 
         self.hotkey: str = "Alt+A"
 
-        self._trigger_callback: Optional[Callable[[Dict[str, Any]], None]] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._listener_thread: Optional[threading.Thread] = None
+        self._trigger_callback: Callable[[dict[str, Any]], None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._listener_thread: threading.Thread | None = None
         self._running = False
         self._stop_event = threading.Event()
 
-    def configure(self, config: Dict[str, Any]) -> None:
+    def configure(self, config: dict[str, Any]) -> None:
         """Apply configuration from config.yaml."""
         self.hotkey = config.get("hotkey", self.hotkey)
 
-    async def start(self, trigger_callback: Callable[[Dict[str, Any]], None]) -> None:
+    async def start(self, trigger_callback: Callable[[dict[str, Any]], None]) -> None:
         """Start listening for the hotkey."""
         if self._running:
             return
@@ -83,9 +85,7 @@ class HotkeyPlugin:
         }
 
         try:
-            future = asyncio.run_coroutine_threadsafe(
-                self._trigger_callback(event_data), self._loop
-            )
+            future = asyncio.run_coroutine_threadsafe(self._trigger_callback(event_data), self._loop)
             # Wait up to 180s for execution to complete
             future.result(timeout=180)
         except Exception as e:
@@ -106,7 +106,5 @@ class HotkeyPlugin:
         # Block until stop is requested
         self._stop_event.wait()
         # Cleanup
-        try:
+        with contextlib.suppress(Exception):
             keyboard.remove_hotkey(self.hotkey)
-        except Exception:
-            pass
