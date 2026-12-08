@@ -1,71 +1,40 @@
+**English** | [中文示例说明](../docs/zh/agents.md#示例-agents)
+
 # AgenArc Examples
 
-可运行的 Agent 示例：
+Runnable sample `.agrc` Agent bundles:
 
-| Agent | 说明 | 关键特性 |
-|-------|------|----------|
-| **my_first_agent** | 多轮对话 | Trigger + Prompt_Builder + LLM_Task |
-| **qq_bot_agent** | QQ 机器人 | Trigger + LLM_Task + 事件插件（serve 模式） |
-| **euchea** | PDF→代码生成 | Script_Node + LLM_Task + 热键插件（serve 模式） |
+| Agent | Description | Key Features |
+|-------|-------------|--------------|
+| **`my_first_agent.agrc`** | Minimal ReAct core | Thought → Action → Observation loop (`Trigger` + `Prompt_Builder` + `LLM_Task` + `Router` + `Tool_Executor`) |
+| **`tool_agent.agrc`** | Explicit graph tool-call loop | `LLM_Task` (`tools` + `thinking`) + `Router` + `Tool_Executor` + `Prompt_Builder` loop |
+| **`qq_bot_agent.agrc`** | QQ bot service | Event `Plugin` + `LLM_Task` (`serve` mode) |
+| **`euchea.agrc`** | Hotkey PDF → C++ code helper | `Script_Node` + `LLM_Task` + embedded hotkey plugin (`serve` mode) |
 
-## 运行示例
-
-```bash
-# 多轮对话（需要 LLM）
-uv run agenarc run examples/my_first_agent.agrc --input '{"payload":"Hello"}'
-
-# 交互式对话
-uv run agenarc shell examples/my_first_agent.agrc
-```
-
-## 服务模式示例
-
-需要事件插件的 agent 通过 `agenarc serve` 启动：
+## Quick Run
 
 ```bash
-# QQ 机器人（需 NapCat WebSocket）
-uv run agenarc serve examples/qq_bot_agent.agrc
+# Multi-turn chat (uses configured LLM provider)
+agenarc run examples/my_first_agent.agrc --input '{"payload":"Hello"}'
 
-# euchea — PDF→代码生成（需 keyboard 库）
-uv run agenarc serve examples/euchea.agrc
+# Interactive REPL
+agenarc shell examples/my_first_agent.agrc
 ```
 
-## euchea — PDF→代码生成热键服务
+## Service Mode Examples (`serve`)
 
-全局监听 **Alt+A** 热键，扫描 `C:\Users\Admin\Downloads\AA\` 目录中的 PDF 和 C++ 源文件，由 LLM 生成/完善代码并保存到 `project/` 子目录。
-
-### 安装依赖
+Agents driven by external event plugins run via `agenarc serve`:
 
 ```bash
-uv pip install keyboard              # 全局热键（必需）
-uv pip install markitdown            # PDF→MD（推荐，微软出品）
-uv pip install pdfplumber PyMuPDF    # PDF→MD 备选方案
-uv pip install openai                # LLM 调用
+# QQ bot (requires NapCat WebSocket server)
+agenarc serve examples/qq_bot_agent.agrc
+
+# euchea — global Alt+A hotkey listener
+pip install -r examples/euchea.agrc/requirements.txt
+agenarc serve examples/euchea.agrc
 ```
 
-### 使用方法
+## Documentation
 
-```bash
-# 后台服务模式（推荐）
-uv run agenarc serve examples/euchea.agrc
-
-# 单次执行（开发调试）
-uv run agenarc run examples/euchea.agrc --input '{}'
-```
-
-按 **Alt+A** 触发，**Ctrl+C** 停止服务。
-
-### 工作流
-
-```
-Alt+A 按下
-  → 扫描 C:\Users\Admin\Downloads\AA\
-  → PDF 转 Markdown
-  → 读取 .cpp/.h 等源文件
-  → 构建提示词 → AI 生成代码
-  → 保存到 C:\Users\Admin\Downloads\AA\project\
-```
-
-## 详细文档
-
-完整的 Agent 开发指南请参阅：[docs/agents.md](docs/agents.md)
+- [English Agent Development Guide](../docs/en/agents.md)
+- [中文 Agent 开发完全指南](../docs/zh/agents.md)

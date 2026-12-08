@@ -69,8 +69,7 @@ class JoinOperator(IOperator):
             source = edge.get("source")
             source_port = edge.get("sourcePort", "")
             if source and source_port:
-                key = f"nodes.{source}.{source_port}"
-                value = context.get(key)
+                value = context.get_node_output(source, source_port)
                 if value is not None:
                     collected_inputs[f"{source}.{source_port}"] = value
 

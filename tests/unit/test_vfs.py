@@ -335,3 +335,45 @@ class TestVFSListDir:
         vfs = VFS(bundle)
         contents = vfs.list_dir("prompts")
         assert contents == ["a_file.pt", "z_file.pt"]
+
+
+class TestVFSSecurityAndSubdirs:
+    """Tests for P0 VFS scheme normalization, subdirectories, empty permissions, and traversal."""
+
+    def test_agrc_scheme_with_rwx_permissions_and_subdirs(self, tmp_path):
+        """agrc:// paths respect manifest rwx permissions and allow nested subdirectories."""
+        bundle = tmp_path / "agent.agrc"
+        bundle.mkdir()
+        (bundle / "prompts" / "sub").mkdir(parents=True)
+        (bundle / "prompts" / "sub" / "nested.pt").write_text("hi", encoding="utf-8")
+
+        vfs = VFS(bundle, permissions={"prompts": "r--", "scripts": "rw-"})
+        assert vfs.read("agrc://prompts/sub/nested.pt") == "hi"
+        with pytest.raises(VFSError, match="Permission denied"):
+            vfs.write("agrc://prompts/sub/nested.pt", "nope")
+        vfs.write("agrc://scripts/sub/helper.py", "x = 1")
+        assert vfs.read("agrc://scripts/sub/helper.py") == "x = 1"
+
+    def test_empty_permissions_dict_denies_all(self, tmp_path):
+        """An explicit empty {} permissions dict must deny access, unlike None."""
+        bundle = tmp_path / "agent.agrc"
+        bundle.mkdir()
+        (bundle / "prompts").mkdir()
+        (bundle / "prompts" / "a.pt").write_text("hi", encoding="utf-8")
+
+        vfs = VFS(bundle, permissions={})
+        with pytest.raises(VFSError):
+            vfs.read("agrc://prompts/a.pt")
+
+    def test_create_dir_and_move_block_traversal(self, tmp_path):
+        """create_dir and move must reject path traversal."""
+        bundle = tmp_path / "agent.agrc"
+        bundle.mkdir()
+        (bundle / "scripts").mkdir()
+        (bundle / "scripts" / "a.py").write_text("ok", encoding="utf-8")
+
+        vfs = VFS(bundle)
+        with pytest.raises(VFSError, match="Path traversal"):
+            vfs.create_dir("agrc://scripts/../../escape")
+        with pytest.raises(VFSError, match="(Path traversal|Directory not allowed|Invalid filename)"):
+            vfs.move("agrc://scripts/a.py", "agrc://scripts/../../escape.py")

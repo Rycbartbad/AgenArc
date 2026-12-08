@@ -10,18 +10,9 @@ Tracks graph execution state including:
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from typing import Any
 
-
-class NodeStatus(StrEnum):
-    """Node execution status."""
-
-    PENDING = "pending"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    SKIPPED = "skipped"
+from agenarc.engine.executor import NodeStatus
 
 
 @dataclass

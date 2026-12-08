@@ -97,21 +97,53 @@ class RouterOperator(IOperator):
         # Resolve the actual value to compare
         if ref == "input":
             actual_value = input_value
+        elif ref.startswith("input."):
+            actual_value = self._traverse_path(input_value, ref[6:].split("."))
         elif ref.startswith("context."):
-            actual_value = context.get(ref[8:], None)
+            actual_value = self._resolve_context_path(context, ref[8:])
         elif ref.startswith("nodes."):
-            # nodes.<node_id>.outputs.<port_name>
+            # nodes.<node_id>.outputs.<port_name>[.nested...]
             parts = ref.split(".")
             if len(parts) >= 4:
                 node_id = parts[1]
                 port_name = parts[3]
                 actual_value = context.get_node_output(node_id, port_name)
+                if len(parts) > 4:
+                    actual_value = self._traverse_path(actual_value, parts[4:])
             else:
                 actual_value = None
         else:
-            actual_value = context.get(ref, None)
+            actual_value = self._resolve_context_path(context, ref)
 
         return self._compare_values(actual_value, operator, expected_value)
+
+    @staticmethod
+    def _traverse_path(value: Any, parts: list[str]) -> Any:
+        """Traverse nested dicts and lists by dot-separated key/index path."""
+        curr = value
+        for part in parts:
+            if curr is None:
+                return None
+            if isinstance(curr, dict):
+                curr = curr.get(part)
+            elif isinstance(curr, (list, tuple)):
+                try:
+                    idx = int(part)
+                    curr = curr[idx] if -len(curr) <= idx < len(curr) else None
+                except ValueError:
+                    return None
+            else:
+                curr = getattr(curr, part, None)
+        return curr
+
+    def _resolve_context_path(self, context: ExecutionContext, path: str) -> Any:
+        """Resolve a possibly nested dotted key from ExecutionContext."""
+        val = context.get(path, None)
+        if val is not None or "." not in path:
+            return val
+        parts = path.split(".")
+        root = context.get(parts[0], None)
+        return self._traverse_path(root, parts[1:])
 
     def _compare_values(self, actual: Any, operator: ConditionOperator, expected: Any) -> bool:
         """Compare actual value with expected using operator."""
@@ -133,6 +165,12 @@ class RouterOperator(IOperator):
             elif isinstance(actual, dict):
                 return expected in actual.values()
             return False
+        elif operator == ConditionOperator.NOT_CONTAINS:
+            if isinstance(actual, (str, list, tuple)):
+                return expected not in actual
+            elif isinstance(actual, dict):
+                return expected not in actual.values()
+            return True
         elif operator == ConditionOperator.STARTS_WITH:
             if isinstance(actual, str):
                 return actual.startswith(expected)

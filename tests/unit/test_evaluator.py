@@ -432,3 +432,47 @@ class TestSafeContext:
         context = SafeContext({"a": 1, "b": 2})
         keys = list(context.keys())
         assert set(keys) == {"a", "b"}
+
+
+class TestP1ASTSandboxFixes:
+    """Tests for __dict__/format blocking, short-circuit BoolOp, and comprehension scoping."""
+
+    def test_blocks_dict_and_format_escape_vectors(self):
+        from agenarc.engine.ast_evaluator import ASTEvaluator, ASTEvaluatorError
+
+        ev = ASTEvaluator()
+        with pytest.raises(ASTEvaluatorError):
+            ev.evaluate("x.__dict__", {"x": object()})
+        with pytest.raises(ASTEvaluatorError):
+            ev.evaluate("'{0.__class__}'.format(x)", {"x": "hi"})
+        with pytest.raises(ASTEvaluatorError):
+            ev.evaluate("vars(x)", {"x": object()})
+
+    def test_boolop_short_circuits(self):
+        from agenarc.engine.ast_evaluator import ASTEvaluator
+
+        ev = ASTEvaluator()
+        # Right-hand side would raise ZeroDivisionError if evaluated eagerly
+        assert ev.evaluate("False and (1 / 0)", {}) is False
+        assert ev.evaluate("True or (1 / 0)", {}) is True
+
+    def test_comprehension_scope_isolation_and_tuple_unpacking(self):
+        from agenarc.engine.ast_evaluator import ASTEvaluator
+
+        ev = ASTEvaluator()
+        ctx = {"pairs": [("a", 1), ("b", 2)], "x": "outer"}
+        res = ev.evaluate("[k + str(v) for k, v in pairs]", ctx)
+        assert res == ["a1", "b2"]
+        assert "k" not in ctx
+        assert "v" not in ctx
+        assert ctx["x"] == "outer"
+
+    def test_safe_context_does_not_start_global_tracemalloc(self):
+        import tracemalloc
+
+        was_tracing = tracemalloc.is_tracing()
+        if was_tracing:
+            tracemalloc.stop()
+        sc = SafeContext({"items": list(range(100))}, max_memory_mb=10)
+        assert len(sc.get("items")) == 100
+        assert tracemalloc.is_tracing() is False

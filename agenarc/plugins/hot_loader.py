@@ -13,7 +13,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from agenarc.plugins.loaders.cpp import CppPluginLoader
+    from agenarc.plugins.loaders.external import ExternalPluginLoader
+    from agenarc.plugins.loaders.python import PythonPluginLoader
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +91,11 @@ class FileWatcher:
                     if event.is_directory:
                         return
                     path = Path(event.src_path)
-                    if path.suffix in {".py", ".so", ".dylib", ".dll"}:
+                    if path.suffix in {".py", ".so", ".dylib", ".dll", ".json"}:
                         with handler_self.watcher._lock:
                             handler_self.watcher._modified_files.add(path)
+                        if handler_self.watcher._callback is not None:
+                            handler_self.watcher._callback({path})
 
             self._watchdog_handler = ChangeHandler(self)
             self._watchdog_observer = Observer()
@@ -111,13 +118,18 @@ class FileWatcher:
         while self._running:
             try:
                 current_files = self._collect_files()
+                changed: set[Path] = set()
                 for path, mtime in current_files.items():
                     if path not in self._file_mtimes:
                         self._file_mtimes[path] = mtime
                     elif self._file_mtimes[path] < mtime:
-                        with self._lock:
-                            self._modified_files.add(path)
+                        changed.add(path)
                         self._file_mtimes[path] = mtime
+                if changed:
+                    with self._lock:
+                        self._modified_files.update(changed)
+                    if self._callback is not None:
+                        self._callback(changed)
             except Exception as e:
                 logger.debug(f"Polling error: {e}")
 
@@ -184,6 +196,7 @@ class HotPluginLoader:
         self._running = False
         self._reload_semaphore = asyncio.Semaphore(1)
         self._pending_reloads: set[str] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
         # Per-loader registries
         self._python_loader: PythonPluginLoader | None = None
@@ -195,6 +208,7 @@ class HotPluginLoader:
         if self._running:
             return
 
+        self._loop = asyncio.get_running_loop()
         self._running = True
 
         # Initialize loaders
@@ -254,23 +268,41 @@ class HotPluginLoader:
         self._plugins[plugin_info.name] = plugin_info
         await self._load_plugin(plugin_info)
 
+    async def _load_plugin_operators(self, plugin_info: PluginInfo) -> dict[str, Any] | None:
+        """Load operators for a plugin without mutating self._operators yet."""
+        if plugin_info.loader_type == "python":
+            if not self._python_loader:
+                return None
+            return await self._python_loader.load(plugin_info)
+        elif plugin_info.loader_type == "cpp":
+            if not self._cpp_loader:
+                return None
+            return await self._cpp_loader.load(plugin_info)
+        elif plugin_info.loader_type == "external":
+            if not self._external_loader:
+                return None
+            return await self._external_loader.load(plugin_info)
+        else:
+            logger.warning(f"Unknown loader type: {plugin_info.loader_type}")
+            return None
+
+    def _unload_plugin_resources(self, plugin_info: PluginInfo) -> None:
+        """Unload underlying loader resources (modules, DLL handles, subprocesses)."""
+        try:
+            if plugin_info.loader_type == "python" and self._python_loader:
+                self._python_loader.unload(plugin_info.name)
+            elif plugin_info.loader_type == "cpp" and self._cpp_loader:
+                self._cpp_loader.unload(plugin_info.name)
+            elif plugin_info.loader_type == "external" and self._external_loader:
+                self._external_loader.unload(plugin_info.name)
+        except Exception as e:
+            logger.warning("Failed to unload plugin %s: %s", plugin_info.name, e)
+
     async def _load_plugin(self, plugin_info: PluginInfo) -> bool:
         """Load a single plugin and register its operators."""
         try:
-            if plugin_info.loader_type == "python":
-                if not self._python_loader:
-                    return False
-                operators = await self._python_loader.load(plugin_info)
-            elif plugin_info.loader_type == "cpp":
-                if not self._cpp_loader:
-                    return False
-                operators = await self._cpp_loader.load(plugin_info)
-            elif plugin_info.loader_type == "external":
-                if not self._external_loader:
-                    return False
-                operators = await self._external_loader.load(plugin_info)
-            else:
-                logger.warning(f"Unknown loader type: {plugin_info.loader_type}")
+            operators = await self._load_plugin_operators(plugin_info)
+            if operators is None:
                 return False
 
             # Register operators
@@ -288,12 +320,14 @@ class HotPluginLoader:
             return False
 
     def _on_files_changed(self, modified_files: set[Path]) -> None:
-        """Callback when plugin files are modified."""
-        if not modified_files:
+        """Callback when plugin files are modified (safe from background watcher threads)."""
+        if not modified_files or not self._running:
             return
 
-        # Schedule reload with debounce
-        asyncio.create_task(self._schedule_reload(modified_files))
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(lambda: asyncio.create_task(self._schedule_reload(modified_files)))
+        else:
+            asyncio.create_task(self._schedule_reload(modified_files))
 
     async def _schedule_reload(self, modified_files: set[Path]) -> None:
         """Schedule a debounced reload."""
@@ -304,21 +338,20 @@ class HotPluginLoader:
         fresh_modifications = self._file_watcher.get_modified_files() if self._file_watcher else set()
         all_modified = modified_files | fresh_modifications
 
-        # Find affected plugins
+        # Find affected plugins (ignore files outside plugin subdirectories such as core framework files)
         affected = set()
         for plugin_name, plugin_info in self._plugins.items():
             try:
-                # Check if any modified file belongs to this plugin
-                plugin_dir = plugin_info.path.parent
+                plugin_dir = plugin_info.path.parent.resolve()
                 for f in all_modified:
                     try:
-                        f.resolve().relative_to(plugin_dir.resolve())
-                        affected.add(plugin_name)
-                        break
-                    except ValueError as e:
-                        logger.warning("File %s not relative to plugin %s: %s", f, plugin_name, e)
+                        if f.resolve().is_relative_to(plugin_dir):
+                            affected.add(plugin_name)
+                            break
+                    except OSError:
+                        continue
             except Exception as e:
-                logger.warning("Error checking file %s against plugin %s: %s", f, plugin_name, e)
+                logger.warning("Error checking modified files against plugin %s: %s", plugin_name, e)
 
         if affected:
             logger.info(f"Scheduling reload for: {affected}")
@@ -345,21 +378,33 @@ class HotPluginLoader:
         if self._config.reload_strategy == ReloadStrategy.GRACEFUL:
             await asyncio.sleep(0.1)  # Allow in-flight operations to complete
 
-        # Unload existing operators
+        # Snapshot old operators; for external/cpp plugins unload prior process/lib before re-acquiring
         prefix = f"{plugin_name}."
-        keys_to_remove = [k for k in self._operators if k.startswith(prefix)]
-        for key in keys_to_remove:
-            del self._operators[key]
+        if plugin_info.loader_type in ("cpp", "external"):
+            self._unload_plugin_resources(plugin_info)
 
-        # Reload the plugin
-        success = await self._load_plugin(plugin_info)
+        try:
+            new_operators = await self._load_plugin_operators(plugin_info)
+        except Exception as e:
+            logger.error(f"Failed to reload plugin {plugin_name}: {e}")
+            return False
 
-        if success:
-            logger.info(f"Reloaded plugin: {plugin_name}")
-        else:
+        if new_operators is None:
             logger.error(f"Failed to reload plugin: {plugin_name}")
+            return False
 
-        return success
+        if plugin_info.loader_type == "python":
+            self._unload_plugin_resources(plugin_info)
+
+        # Atomically swap operators for this plugin
+        for key in [k for k in self._operators if k.startswith(prefix)]:
+            del self._operators[key]
+        for op_name, operator in new_operators.items():
+            self._operators[f"{plugin_name}.{op_name}"] = operator
+
+        plugin_info.loaded_at = time.time()
+        logger.info(f"Reloaded plugin: {plugin_name} ({len(new_operators)} operators)")
+        return True
 
     def get_operator(self, plugin_name: str, operator_name: str = "") -> Any | None:
         """
@@ -402,6 +447,10 @@ class HotPluginLoader:
         if self._file_watcher:
             self._file_watcher.stop()
 
+        # Unload all plugin resources (subprocesses, shared libraries, modules)
+        for plugin_info in list(self._plugins.values()):
+            self._unload_plugin_resources(plugin_info)
+
         # Unload all plugins
         self._operators.clear()
         self._plugins.clear()
@@ -412,9 +461,3 @@ class HotPluginLoader:
     def is_running(self) -> bool:
         """Check if the loader is running."""
         return self._running
-
-
-# Import loaders at module level for type hints
-from agenarc.plugins.loaders.cpp import CppPluginLoader
-from agenarc.plugins.loaders.external import ExternalPluginLoader
-from agenarc.plugins.loaders.python import PythonPluginLoader

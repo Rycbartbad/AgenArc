@@ -297,3 +297,33 @@ class TestRouterDynamicOutput:
         result = await op.execute({"input": "anything"}, ctx)
 
         assert result["_selected"] == ["iterate"]
+
+    @pytest.mark.asyncio
+    async def test_nested_ref_path_and_not_contains(self):
+        """Router supports nested list/dict dot refs and notContains."""
+        op = RouterOperator()
+        ctx = create_context()
+        ctx._state.store_output(
+            "llm_1",
+            {"tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search_docs", "arguments": "{}"}}]},
+        )
+        ctx.set(
+            "_router_conditions",
+            [
+                Condition(
+                    ref="nodes.llm_1.outputs.tool_calls.0.function.name",
+                    operator=ConditionOperator.EQ,
+                    value="search_docs",
+                    output="search_branch",
+                ),
+                Condition(
+                    ref="input.tags",
+                    operator=ConditionOperator.NOT_CONTAINS,
+                    value="blocked",
+                    output="allowed_branch",
+                ),
+            ],
+        )
+
+        result = await op.execute({"input": {"tags": ["ok", "safe"]}}, ctx)
+        assert set(result["_selected"]) == {"search_branch", "allowed_branch"}

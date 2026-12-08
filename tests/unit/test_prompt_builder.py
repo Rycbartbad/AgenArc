@@ -30,10 +30,9 @@ class TestPromptBuilderOperator:
         """Test operator input ports."""
         op = Prompt_Builder_Operator()
         ports = op.get_input_ports()
-        assert len(ports) == 2
+        assert len(ports) == 3
         port_names = {p.name for p in ports}
-        assert "user" in port_names
-        assert "assistant" in port_names
+        assert {"user", "assistant", "tool_results"} <= port_names
 
     def test_output_ports(self):
         """Test operator output ports."""
@@ -167,3 +166,87 @@ class TestPromptBuilderOperator:
         # pb_2's messages should only have its own message
         assert len(result["messages"]) == 1
         assert result["messages"][0]["content"] == "Hello from pb_2"
+
+    @pytest.mark.asyncio
+    async def test_tool_call_sequence_and_safe_trim(self):
+        """Test appending assistant_message + tool_results and trimming without orphaned tool messages."""
+        op = Prompt_Builder_Operator()
+        ctx = create_context()
+        ctx.set("_node_id", "pb_tool")
+        ctx.set("_node_config", {"history": "chat", "max_history": 3})
+
+        await op.execute({"user": "Turn 1"}, ctx)
+        await op.execute({"assistant": "Reply 1"}, ctx)
+        await op.execute({"user": "Compute 2+3"}, ctx)
+
+        res = await op.execute(
+            {
+                "assistant": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "call_1", "type": "function", "function": {"name": "add", "arguments": '{"a":2,"b":3}'}}
+                    ],
+                },
+                "tool_results": [{"role": "tool", "tool_call_id": "call_1", "name": "add", "content": "5"}],
+            },
+            ctx,
+        )
+
+        # Total 5 messages; max_history=3 keeps last 3: [user, assistant(tool_calls), tool]
+        assert len(res["messages"]) == 3
+        assert [m["role"] for m in res["messages"]] == ["user", "assistant", "tool"]
+
+        # Now add a final assistant reply and verify max_history=2 trims leading orphaned tool message
+        ctx.set("_node_config", {"history": "chat", "max_history": 2})
+        res2 = await op.execute({"assistant": "The result is 5."}, ctx)
+        assert res2["messages"][0]["role"] != "tool"
+        assert res2["messages"] == [{"role": "assistant", "content": "The result is 5."}]
+
+    @pytest.mark.asyncio
+    async def test_raw_tool_result_wrapping(self):
+        """Test wrapping a scalar/dict raw output into role='tool' using preceding tool_calls."""
+        op = Prompt_Builder_Operator()
+        ctx = create_context()
+        ctx.set("_node_id", "pb_1")
+
+        await op.execute({"user": "hi"}, ctx)
+        await op.execute(
+            {
+                "assistant": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "tc_99", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+                    ],
+                }
+            },
+            ctx,
+        )
+        res = await op.execute({"tool_results": {"ok": True}}, ctx)
+        assert res["messages"][-1] == {
+            "role": "tool",
+            "tool_call_id": "tc_99",
+            "name": "ping",
+            "content": '{"ok": true}',
+        }
+
+    @pytest.mark.asyncio
+    async def test_assistant_unwraps_full_llm_response_dict(self):
+        """Passing full LLM_Task.response dict to Prompt_Builder.assistant extracts its inner message."""
+        op = Prompt_Builder_Operator()
+        ctx = create_context()
+        ctx.set("_node_id", "pb_resp")
+
+        await op.execute({"user": "hello"}, ctx)
+        res = await op.execute(
+            {
+                "assistant": {
+                    "content": "world",
+                    "reasoning": "thought",
+                    "message": {"role": "assistant", "content": "world", "reasoning_content": "thought"},
+                }
+            },
+            ctx,
+        )
+        assert res["messages"][-1] == {"role": "assistant", "content": "world", "reasoning_content": "thought"}

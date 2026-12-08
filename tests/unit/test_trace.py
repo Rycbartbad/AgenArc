@@ -181,6 +181,14 @@ class TestExtractTokens:
         outputs = {"usage": {}}
         assert _extract_tokens(outputs) is None
 
+    def test_extracts_tokens_from_response_usage(self):
+        """Test extracting prompt, completion, and reasoning tokens from nested response.usage."""
+        outputs = {
+            "content": "ok",
+            "response": {"usage": {"prompt_tokens": 20, "completion_tokens": 10, "reasoning_tokens": 6}},
+        }
+        assert _extract_tokens(outputs) == {"prompt": 20, "completion": 10, "reasoning": 6}
+
 
 class TestTraceCollector:
     """Tests for TraceCollector class."""
@@ -556,3 +564,13 @@ class TestTraceCollector:
         await collector.end_node("exec_1", "node_1", outputs={})
         # Should not raise, and no traces
         assert collector.get_trace("exec_1") == []
+
+    @pytest.mark.asyncio
+    async def test_max_executions_lru_eviction(self):
+        """TraceCollector evicts oldest executions once max_executions is exceeded."""
+        from agenarc.engine.trace import TraceCollector
+
+        tc = TraceCollector(max_executions=3)
+        for i in range(5):
+            await tc.start_execution(f"exec_{i}")
+        assert tc.list_executions() == ["exec_2", "exec_3", "exec_4"]

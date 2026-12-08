@@ -25,6 +25,10 @@ class NodeType(StrEnum):
     JOIN = "Join"
     PLUGIN = "Plugin"  # Custom plugin operator
     PROMPT_BUILDER = "Prompt_Builder"
+    TOOL_EXECUTOR = "Tool_Executor"
+    ASSET_READER = "Asset_Reader"
+    ASSET_WRITER = "Asset_Writer"
+    RUNTIME_RELOAD = "Runtime_Reload"
 
 
 class ErrorStrategy(StrEnum):
@@ -80,6 +84,7 @@ class ConditionOperator(StrEnum):
     LT = "lt"
     LTE = "lte"
     CONTAINS = "contains"
+    NOT_CONTAINS = "notContains"
     STARTS_WITH = "startsWith"
     ENDS_WITH = "endsWith"
     IN = "in"
@@ -134,6 +139,17 @@ class Permissions:
     autonomy_level: AutonomyLevel = AutonomyLevel.LEVEL_1_SUPERVISED
     gas_budget: int = 1000  # Expression evaluation gas limit
     max_memory_mb: int = 128  # SafeContext memory limit
+    vfs_permissions: dict[str, str] | None = None
+
+    def to_vfs_permissions(self) -> dict[str, str]:
+        """Convert permission settings to VFS rwx dictionary format."""
+        if self.vfs_permissions is not None:
+            return dict(self.vfs_permissions)
+        return {
+            "prompts": "rw-" if self.allow_prompt_write else ("r--" if self.allow_prompt_read else "---"),
+            "scripts": "rw-" if self.allow_script_write else ("r--" if self.allow_script_read else "---"),
+            "assets": "r--",
+        }
 
 
 @dataclass
@@ -190,6 +206,24 @@ class Condition:
     and_conditions: list["Condition"] | None = None
     or_conditions: list["Condition"] | None = None
     not_condition: Optional["Condition"] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize condition back to protocol dictionary."""
+        if self.and_conditions is not None:
+            res: dict[str, Any] = {"and": [c.to_dict() for c in self.and_conditions]}
+        elif self.or_conditions is not None:
+            res = {"or": [c.to_dict() for c in self.or_conditions]}
+        elif self.not_condition is not None:
+            res = {"not": self.not_condition.to_dict()}
+        else:
+            res = {
+                "ref": self.ref,
+                "operator": self.operator.value if self.operator else None,
+                "value": self.value,
+            }
+        if self.output is not None:
+            res["output"] = self.output
+        return res
 
 
 @dataclass
@@ -302,6 +336,73 @@ class Graph:
         """Get all edges targeting a node."""
         return [e for e in self.edges if e.target == node_id]
 
+    def get_terminal_nodes(self) -> list[Node]:
+        """Return nodes with no outgoing data edges."""
+        terminal: list[Node] = []
+        for node in self.nodes:
+            outgoing = self.get_outgoing_edges(node.id)
+            if not [e for e in outgoing if e.sourcePort]:
+                terminal.append(node)
+        return terminal
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize graph back to protocol dictionary format."""
+        nodes_data: list[dict[str, Any]] = []
+        for node in self.nodes:
+            config_data: dict[str, Any] = {}
+            for k, v in node.config.data.items():
+                if k == "conditions" and isinstance(v, list):
+                    config_data[k] = [c.to_dict() if hasattr(c, "to_dict") else c for c in v]
+                else:
+                    config_data[k] = v
+            node_dict: dict[str, Any] = {
+                "id": node.id,
+                "type": node.type.value if hasattr(node.type, "value") else str(node.type),
+                "label": node.label,
+            }
+            if node.description:
+                node_dict["description"] = node.description
+            if node.inputs:
+                node_dict["inputs"] = [
+                    {"name": p.name, "type": p.type, "description": p.description, "default": p.default}
+                    for p in node.inputs
+                ]
+            if node.outputs:
+                node_dict["outputs"] = [
+                    {"name": p.name, "type": p.type, "description": p.description, "default": p.default}
+                    for p in node.outputs
+                ]
+            if config_data:
+                node_dict["config"] = config_data
+            if node.errorHandling:
+                node_dict["errorHandling"] = {
+                    "strategy": node.errorHandling.strategy.value,
+                    "maxRetries": node.errorHandling.maxRetries,
+                    "errorPort": node.errorHandling.errorPort,
+                    "fallbackNode": node.errorHandling.fallbackNode,
+                }
+            if node.checkpoint:
+                node_dict["checkpoint"] = True
+            if not node.idempotent:
+                node_dict["idempotent"] = False
+            nodes_data.append(node_dict)
+
+        edges_data = [
+            {
+                "source": e.source,
+                "sourcePort": e.sourcePort,
+                "target": e.target,
+                "targetPort": e.targetPort,
+                "label": e.label,
+                "style": e.style,
+            }
+            for e in self.edges
+        ]
+        result: dict[str, Any] = {"version": self.version, "nodes": nodes_data, "edges": edges_data}
+        if self.errorNode:
+            result["errorNode"] = self.errorNode
+        return result
+
 
 # JSON Schema for validation (compatible with jsonschema library)
 AGENARC_SCHEMA = {
@@ -312,6 +413,7 @@ AGENARC_SCHEMA = {
     "required": ["version", "nodes", "edges"],
     "properties": {
         "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "Semantic version"},
+        "errorNode": {"type": "string", "description": "Global error handler node ID"},
         "nodes": {
             "type": "array",
             "items": {

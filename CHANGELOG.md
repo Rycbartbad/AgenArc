@@ -2,6 +2,26 @@
 
 All notable changes to AgenArc will be documented in this file.
 
+## [0.8.0] - 2026-12-08
+
+### Added
+- **Unified `AgentRuntime` & `ExecutionHook` SDK**: async context manager facade in `agenarc.runtime` with `ExecutionHook` observability (`on_token_chunk`, `on_reasoning_chunk`, node/execution lifecycle).
+- **Explicit Graph Tool Orchestration (`Tool_Executor` & `tool_schema.py`)**: `ToolExecutorOperator` executing `tool_calls` against plugins, built-in operators, sandboxed scripts, and runtime handlers, paired with normalized tool schema generation.
+- **LLM Tool Calling & Thinking Dialects**: `LLM_Task_Operator` v2.0 with OpenAI & Anthropic providers, streaming `delta.tool_calls` assembly, `thinking` (`auto`/`on`/`off`), `thinking_effort` (`none`..`xhigh`), `thinking_budget`, and provider dialects (`openai`, `anthropic`, `deepseek`, `qwen`, `openrouter`, `gemini`, `ollama`).
+- **Port Destructuring (`message.content`, `meta.user_id`, etc.)**: engine, `JoinOperator`, and `GraphTraversal.validate` resolution of dotted subfield paths plus virtual assistant `message` helpers (`content`, `reasoning`, `tool_calls`, `has_tool_calls`).
+- **Minimal ReAct Core Example (`examples/my_first_agent.agrc`) & `examples/tool_agent.agrc`**: Thought → Action → Observation loop with multi-turn session history.
+- **Modularized Web Studio UI**: visual `Destructure` unpack nodes (drag output port to empty canvas, pure data edges compiled cleanly to dotted `sourcePort`s), DFS cycle-aware topological auto-layout, transitive-reduced control edges, and bundle/graph API split (`graph_api.py`, `bundle_api.py`, `http_utils.py`).
+
+### Changed
+- **Simplified Ports & Contracts**: `Trigger` outputs simplified to `payload` + `meta`; `LLM_Task` outputs simplified to `message`, `response`, `error`; `Prompt_Builder` unified to `user`, `assistant`, `tool_results`.
+- **Router Multi-Round Loop & Branch Pruning**: forward-branch loop re-entry, monotonic `_port_write_seq` precedence for converging edges, and `max_iterations` enforcement.
+- **Documentation & Tests**: reorganized bilingual docs (`docs/en/`, `docs/zh/`, `README.zh-CN.md`), updated examples (`qq_bot_agent.agrc`, `euchea.agrc`), and expanded unit/integration suite (`827 passed`).
+
+### Fixed
+- Fixed Studio `/api/graph` & `persist_graph` failing with `Object of type Condition is not JSON serializable` on `Router` nodes, plus parsed incoming `Router` dicts back into `Condition` objects.
+- Fixed Studio `Router` branch port dot vertical alignment inside `.port-row-out`.
+- Fixed Windows `ProactorEventLoop` `[WinError 10054]` disconnect noise in CLI/serve/Studio and `HotLoader` `is_relative_to()` path warning spam.
+
 ## [0.7.1] - 2026-05-10
 
 ### Added

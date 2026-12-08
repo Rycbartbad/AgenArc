@@ -10,10 +10,10 @@ import json
 import logging
 from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
-
 from agenarc.operators.operator import IOperator
 from agenarc.protocol.schema import Port
+
+logger = logging.getLogger(__name__)
 
 
 class QQConnectionManager:

@@ -8,12 +8,10 @@ import logging
 import webbrowser
 from pathlib import Path
 
-from agenarc.engine.executor import ExecutionEngine
-from agenarc.operators.builtin import BUILTIN_OPERATORS
-from agenarc.plugins.manager import PluginManager
 from agenarc.protocol.loader import LoaderError
+from agenarc.runtime import AgentRuntime
 
-from . import _install_bundle_plugins, _resolve_bundle_path, print_error
+from . import print_error
 
 logger = logging.getLogger(__name__)
 
@@ -36,29 +34,7 @@ def command_visualize(
     """
     from agenarc.visualization.server import VisualizationServer
 
-    # Resolve bundle path
-    protocol_path = _resolve_bundle_path(file)
-
-    # Determine bundle path
-    bundle_path = None
-    if protocol_path.is_dir():
-        bundle_path = protocol_path
-        _install_bundle_plugins(bundle_path, verbose)
-
-    # Create engine with global + package plugin directories
-    import agenarc
-
-    package_plugins_dir = str(Path(agenarc.__file__).parent / "plugins")
-    global_plugins_dir = str(Path("~/.agenarc/plugins").expanduser())
-    plugin_manager = PluginManager(
-        plugin_dirs=[global_plugins_dir, package_plugins_dir], bundle_paths=[bundle_path] if bundle_path else []
-    )
-    engine = ExecutionEngine(plugin_manager=plugin_manager)
-
-    # Register built-in operators
-    for node_type, operator_class in BUILTIN_OPERATORS.items():
-        if operator_class:
-            engine.register_builtin_operator(node_type, operator_class)
+    runtime = AgentRuntime(source=file, mode=mode, verbose=verbose)
 
     print(r"""
     ___                    ___
@@ -69,10 +45,8 @@ def command_visualize(
       /____/
 """)
 
-    # Load protocol
-    print(f"  Loading {protocol_path.name}...")
     try:
-        engine.load_protocol(protocol_path)
+        engine = runtime.prepare_sync()
     except LoaderError as e:
         print_error(f"Failed to load protocol: {e}")
         return 1
@@ -80,38 +54,36 @@ def command_visualize(
         print_error(f"Invalid protocol: {e}")
         return 1
 
-    # Set bundle path for VFS resolution
-    if bundle_path:
-        engine.set_bundle_path(bundle_path)
+    assert runtime.protocol_path is not None
+    print(f"  Loading {runtime.protocol_path.name}...")
 
-    # Initialize plugin manager and create visualization server
-    try:
-        asyncio.run(plugin_manager.initialize())
-    except Exception as e:
-        logger.warning("Plugin initialization failed: %s", e)
-        if verbose:
-            print("Warning: Plugin initialization failed, some plugins may not be available")
-
-    bundle_path_str = str(bundle_path) if bundle_path else None
+    bundle_path_str = str(runtime.bundle_path) if runtime.bundle_path else None
     server = VisualizationServer(
         engine=engine,
         host=host,
         port=port,
         bundle_path=bundle_path_str,
-        protocol_path=str(protocol_path),
+        protocol_path=str(runtime.protocol_path),
+        default_mode=mode,
     )
 
     url = f"http://{host}:{port}"
 
-    # Run server — single event loop for both start and stop
-    def _open_browser_safe():
+    def _open_browser_safe() -> None:
         with contextlib.suppress(Exception):
             webbrowser.open(url)
 
-    async def _run_visualize():
+    async def _run_visualize() -> None:
+        # Single event loop for plugin init, server run, and clean shutdown
+        try:
+            await runtime.initialize()
+        except Exception as e:
+            logger.warning("Plugin initialization failed: %s", e)
+            if verbose:
+                print("Warning: Plugin initialization failed, some plugins may not be available")
+
         print(f"  Studio  ->  {url}")
         print("  Press Ctrl+C to stop.")
-        # Open browser after server starts (server.start() blocks on serve_forever)
         asyncio.get_running_loop().call_later(0.5, _open_browser_safe)
         try:
             await server.start()
@@ -119,6 +91,7 @@ def command_visualize(
             logger.debug("Visualization server task cancelled")
         finally:
             await server.stop()
+            await runtime.close()
 
     try:
         asyncio.run(_run_visualize())

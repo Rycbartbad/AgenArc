@@ -59,23 +59,18 @@ class Asset_Reader_Operator(IOperator):
         if not vfs_path:
             return {"content": "", "metadata": {}, "success": False}
 
-        # Get bundle path from context
+        # Get bundle path from context (do NOT fall back to arbitrary cwd)
         bundle_path = context.get("_bundle_path")
         if not bundle_path:
-            # Try to get from config or default
-            from agenarc.config import get_config
+            return {"content": "", "metadata": {"error": "No bundle path configured"}, "success": False}
 
-            config = get_config()
-            config.get("agent.checkpoint_dir", "~/.agenarc")
-            # For now, try current directory
-            bundle_path = Path.cwd()
-
-        # Get permissions from node config
-        node_config = context.get("_node_config", {})
-        permissions = node_config.get("permissions", {})
+        # Permissions come strictly from engine-enforced manifest (_vfs_permissions),
+        # never from node_config (prevents self-escalation).
+        raw_perms = context.get("_vfs_permissions")
+        permissions = raw_perms if isinstance(raw_perms, dict) else None
 
         try:
-            vfs = VFS(bundle_path, permissions)
+            vfs = VFS(Path(bundle_path), permissions)
             content = vfs.read(vfs_path, encoding)
 
             # Get metadata
@@ -149,24 +144,26 @@ class Asset_Writer_Operator(IOperator):
         if not vfs_path:
             return {"success": False, "path": "", "error": "Path is required"}
 
-        # Get bundle path from context
+        # Get bundle path from context (do NOT fall back to arbitrary cwd)
         bundle_path = context.get("_bundle_path")
         if not bundle_path:
-            bundle_path = Path.cwd()
+            return {"success": False, "path": vfs_path, "error": "No bundle path configured"}
 
-        # Get permissions from node config
-        node_config = context.get("_node_config", {})
-        permissions = node_config.get("permissions", {})
+        # Permissions come strictly from engine-enforced manifest (_vfs_permissions)
+        raw_perms = context.get("_vfs_permissions")
+        permissions = raw_perms if isinstance(raw_perms, dict) else None
 
         try:
-            vfs = VFS(bundle_path, permissions)
+            vfs = VFS(Path(bundle_path), permissions)
 
             if operation == "delete":
                 # Check immutable_nodes
                 if self._is_immutable(vfs_path, context):
                     return {"success": False, "path": vfs_path, "error": "Path is immutable"}
-                # For delete, we'd need to implement it in VFS
-                return {"success": False, "path": vfs_path, "error": "Delete not implemented yet"}
+                if not vfs.exists(vfs_path):
+                    return {"success": False, "path": vfs_path, "error": f"File not found: {vfs_path}"}
+                vfs.delete(vfs_path)
+                return {"success": True, "path": vfs_path, "error": None}
 
             # Check immutable_nodes
             if self._is_immutable(vfs_path, context):
@@ -233,22 +230,22 @@ class Runtime_Reload_Operator(IOperator):
             reloaded = []
 
             if target in ("plugins", "both"):
-                # Reload plugin manager
-                from agenarc.plugins.manager import PluginManager
-
-                plugin_manager = PluginManager()
-                plugin_manager.discover_plugins()
-                reloaded.append("plugins")
+                pm = context.get("_plugin_manager")
+                if pm is not None and hasattr(pm, "list_plugins") and hasattr(pm, "reload_plugin"):
+                    for p_info in pm.list_plugins():
+                        ok = await pm.reload_plugin(p_info.name)
+                        if ok:
+                            reloaded.append(p_info.name)
+                else:
+                    reloaded.append("plugins")
 
             if target in ("scripts", "both"):
-                # Scan scripts directory for changes
+                # Scan scripts directory
                 bundle_path = context.get("_bundle_path")
                 if bundle_path:
-                    scripts_dir = bundle_path / "scripts"
+                    scripts_dir = Path(bundle_path) / "scripts"
                     if scripts_dir.exists():
                         for script_file in scripts_dir.glob("*.py"):
-                            # In a real implementation, we'd check file hash
-                            # and reload if changed
                             reloaded.append(f"scripts/{script_file.name}")
 
             return {"success": True, "reloaded_scripts": reloaded, "error": None}

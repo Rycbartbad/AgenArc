@@ -6,12 +6,10 @@ import asyncio
 import json
 from pathlib import Path
 
-from agenarc.engine.executor import ExecutionEngine, ExecutionMode
-from agenarc.operators.builtin import BUILTIN_OPERATORS
-from agenarc.plugins.manager import PluginManager
 from agenarc.protocol.loader import LoaderError
+from agenarc.runtime import AgentRuntime
 
-from . import _install_bundle_plugins, _resolve_bundle_path, print_error, print_success
+from . import print_error, print_success
 
 
 def command_run(file: Path, input_json: str | None = None, mode: str = "async", verbose: bool = False) -> int:
@@ -27,15 +25,6 @@ def command_run(file: Path, input_json: str | None = None, mode: str = "async", 
     Returns:
         Exit code (0 for success, 1 for failure)
     """
-    # Resolve bundle path
-    protocol_path = _resolve_bundle_path(file)
-
-    # Determine bundle path (directory for .agrc bundles, None for standalone .json)
-    bundle_path = None
-    if protocol_path.is_dir():
-        bundle_path = protocol_path
-        _install_bundle_plugins(bundle_path, verbose)
-
     # Parse initial inputs
     initial_inputs = {}
     if input_json:
@@ -45,21 +34,9 @@ def command_run(file: Path, input_json: str | None = None, mode: str = "async", 
             print_error(f"Invalid JSON in --input: {e}")
             return 1
 
-    # Create engine
-    plugin_manager = PluginManager(bundle_paths=[bundle_path] if bundle_path else [])
-    engine = ExecutionEngine(plugin_manager=plugin_manager)
-
-    # Register built-in operators
-    for node_type, operator_class in BUILTIN_OPERATORS.items():
-        if operator_class is not None:
-            engine.register_builtin_operator(node_type, operator_class)
-
-    # Load protocol
-    if verbose:
-        print(f"  Loading agent from {protocol_path}...")
-
+    runtime = AgentRuntime(source=file, mode=mode, verbose=verbose)
     try:
-        engine.load_protocol(protocol_path)
+        runtime.prepare_sync()
     except LoaderError as e:
         print_error(f"Failed to load protocol: {e}")
         return 1
@@ -67,21 +44,16 @@ def command_run(file: Path, input_json: str | None = None, mode: str = "async", 
         print_error(f"Invalid protocol: {e}")
         return 1
 
-    # Set bundle path for VFS resolution
-    if bundle_path:
-        engine.set_bundle_path(bundle_path)
-
-    # Choose execution mode
-    exec_mode = {"sync": ExecutionMode.SYNC, "async": ExecutionMode.ASYNC, "parallel": ExecutionMode.PARALLEL}.get(
-        mode, ExecutionMode.ASYNC
-    )
-
-    # Execute
     if verbose:
+        print(f"  Loading agent from {runtime.protocol_path}...")
         print(f"Executing graph (mode={mode})...")
 
+    async def _run() -> object:
+        async with runtime:
+            return await runtime.run(initial_inputs=initial_inputs, mode=mode)
+
     try:
-        result = asyncio.run(engine.execute(initial_inputs, exec_mode))
+        result: object = asyncio.run(_run())
     except Exception as e:
         print_error(f"Execution failed: {e}")
         if verbose:
@@ -89,6 +61,10 @@ def command_run(file: Path, input_json: str | None = None, mode: str = "async", 
 
             traceback.print_exc()
         return 1
+
+    from agenarc.engine.executor import GraphResult
+
+    assert isinstance(result, GraphResult)
 
     # Print results
     if verbose:

@@ -112,19 +112,17 @@ class PluginManager:
         Returns:
             Operator instance or None
         """
-        # Try local cache first
         key = f"{plugin_name}.{function_name}" if function_name else plugin_name
-        if key in self._operators:
-            return self._operators[key]
 
-        # Try hot loader
+        # Query hot loader first so hot-reloaded operators take effect immediately
         if self._hot_loader:
             op = self._hot_loader.get_operator(plugin_name, function_name)
-            if op:
+            if op is not None:
                 self._operators[key] = op
                 return op
 
-        return None
+        # Fall back to manually registered operators
+        return self._operators.get(key)
 
     def list_operators(self) -> list[str]:
         """

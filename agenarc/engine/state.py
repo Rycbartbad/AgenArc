@@ -19,6 +19,14 @@ from pathlib import Path
 from typing import Any
 
 
+def _safe_deepcopy(value: Any) -> Any:
+    """Deep-copy value safely, falling back to shallow copy for unpicklable objects."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return copy.copy(value)
+
+
 @dataclass
 class Checkpoint:
     """Represents a point-in-time snapshot of execution state."""
@@ -294,18 +302,24 @@ class StateManager:
         self._transactional_pending: dict[str, Any] = {}
         self._transactional_enabled: bool = False
 
+        # Dedicated persistent KV storage (for Memory_I/O across nodes)
+        self._storage: dict[str, Any] = {}
+
         # Checkpoints
         self._checkpoints: OrderedDict[str, Checkpoint] = OrderedDict()
 
         # State change listeners
         self._listeners: list[Callable[[StateChange], None]] = []
 
-        # Object ID tracking for in-place mutation detection
+        # Object ID / fingerprint tracking for in-place mutation detection
         self._origin_ids: dict[str, int] = {}
+        self._origin_snapshots: dict[str, Any] = {}
 
         # Execution metadata
         self._execution_id: str = ""
         self._graph_id: str = ""
+        self._write_seq: int = 0
+        self._port_write_seq: dict[tuple[str, str], int] = {}
 
     # ========== Execution Metadata ==========
 
@@ -317,6 +331,8 @@ class StateManager:
             "execution_id": execution_id,
             "graph_id": graph_id,
         }
+        self._write_seq = 0
+        self._port_write_seq = {}
 
     @property
     def execution_id(self) -> str:
@@ -379,14 +395,15 @@ class StateManager:
         self._transactional_pending[key] = value
 
     def commit_transaction(self) -> None:
-        """Commit all pending transactional writes to global state."""
+        """Commit all pending transactional writes to global state and KV storage."""
         for key, value in self._transactional_pending.items():
             if value is None:
                 # None means delete
-                if key in self._global:
-                    del self._global[key]
+                self._global.pop(key, None)
+                self._storage.pop(key, None)
             else:
                 self._global[key] = value
+                self._storage[key] = value
         self._transactional_pending = {}
         self._transactional_enabled = False
 
@@ -399,6 +416,31 @@ class StateManager:
     def in_transaction(self) -> bool:
         """Check if transaction is in progress."""
         return self._transactional_enabled
+
+    # ========== Dedicated KV Storage (Memory_I/O) ==========
+
+    def get_storage(self, key: str, default: Any = None) -> tuple[Any, bool]:
+        """Get value from KV storage; checks pending transactional writes first."""
+        if self._transactional_enabled and key in self._transactional_pending:
+            val = self._transactional_pending[key]
+            return (val, val is not None)
+        if key in self._storage:
+            return (self._storage[key], True)
+        return (default, False)
+
+    def set_storage(self, key: str, value: Any) -> None:
+        """Write value to KV storage (or transactional pending if active)."""
+        if self._transactional_enabled:
+            self._transactional_pending[key] = value
+        else:
+            self._storage[key] = value
+
+    def delete_storage(self, key: str) -> None:
+        """Delete key from KV storage (or mark deletion in transaction)."""
+        if self._transactional_enabled:
+            self._transactional_pending[key] = None
+        else:
+            self._storage.pop(key, None)
 
     # ========== Local State ==========
 
@@ -497,22 +539,95 @@ class StateManager:
         self._global[f"nodes.{node_id}.outputs"] = outputs
 
         # Store each output port directly with key = nodes.{node_id}.{port_name}
+        self._write_seq += 1
         for port_name, value in outputs.items():
             self._global[f"nodes.{node_id}.{port_name}"] = value
+            self._port_write_seq[(node_id, port_name)] = self._write_seq
+
+    def get_port_write_seq(self, node_id: str, port_name: str) -> int:
+        """Return the monotonic write sequence for a node output port (0 if never written)."""
+        return self._port_write_seq.get((node_id, port_name), 0)
+
+    @staticmethod
+    def _extract_subpath(root_val: Any, sub_parts: list[str], *, is_message_root: bool = False) -> Any:
+        """Resolve a nested dict/list/attribute path with virtual helpers on assistant messages."""
+        cur = root_val
+        for idx, seg in enumerate(sub_parts):
+            if cur is None:
+                return None
+            if idx == 0 and is_message_root and isinstance(cur, dict) and cur.get("role") == "assistant":
+                if seg == "has_tool_calls" and "has_tool_calls" not in cur:
+                    cur = bool(cur.get("tool_calls"))
+                    continue
+                if seg == "reasoning" and "reasoning" not in cur:
+                    cur = cur.get("reasoning_content", "")
+                    continue
+                if seg == "tool_calls" and "tool_calls" not in cur:
+                    cur = []
+                    continue
+                if seg == "content" and "content" not in cur:
+                    cur = ""
+                    continue
+
+            if isinstance(cur, dict):
+                if seg not in cur:
+                    return None
+                cur = cur[seg]
+            elif isinstance(cur, (list, tuple)):
+                if not seg.isdigit():
+                    return None
+                pos = int(seg)
+                if pos < 0 or pos >= len(cur):
+                    return None
+                cur = cur[pos]
+            elif not seg.startswith("_") and hasattr(cur, seg):
+                cur = getattr(cur, seg)
+            else:
+                return None
+        return cur
+
+    def resolve_output_value(self, node_id: str, port_path: str) -> tuple[Any, int]:
+        """Resolve an output port or dotted subfield path (e.g. 'message.content') and its write seq."""
+        if not port_path:
+            return None, 0
+
+        exact_key = f"nodes.{node_id}.{port_path}"
+        if (node_id, port_path) in self._port_write_seq or exact_key in self._global:
+            return self._global.get(exact_key), self._port_write_seq.get((node_id, port_path), 0)
+
+        if "." in port_path:
+            parts = port_path.split(".")
+            for i in range(len(parts) - 1, 0, -1):
+                root_port = ".".join(parts[:i])
+                root_key = f"nodes.{node_id}.{root_port}"
+                if (node_id, root_port) in self._port_write_seq or root_key in self._global:
+                    root_val = self._global.get(root_key)
+                    write_seq = self._port_write_seq.get((node_id, root_port), 0)
+                    resolved = self._extract_subpath(
+                        root_val,
+                        parts[i:],
+                        is_message_root=(parts[i - 1] == "message"),
+                    )
+                    return resolved, write_seq
+
+        return None, 0
 
     def get_output(self, node_id: str, port_name: str) -> Any:
         """
-        Get output from a specific node port.
+        Get output from a specific node port (or dotted destructured subfield).
 
         Args:
             node_id: Node ID
-            port_name: Output port name
+            port_name: Output port name or dotted path (e.g. "message.content")
 
         Returns:
             Output value or None
         """
         outputs = self._local.get(node_id, {}).get("_outputs", {})
-        return outputs.get(port_name)
+        if port_name in outputs:
+            return outputs.get(port_name)
+        value, write_seq = self.resolve_output_value(node_id, port_name)
+        return value if write_seq > 0 or value is not None else None
 
     def get_node_outputs(self, node_id: str) -> dict[str, Any]:
         """
@@ -544,8 +659,8 @@ class StateManager:
             id=checkpoint_id,
             label=label or f"checkpoint_{len(self._checkpoints)}",
             timestamp=time.time(),
-            global_state=self._global.copy(),
-            local_states={node_id: state.copy() for node_id, state in self._local.items()},
+            global_state=_safe_deepcopy(self._global),
+            local_states={node_id: _safe_deepcopy(state) for node_id, state in self._local.items()},
         )
 
         self._checkpoints[checkpoint_id] = checkpoint
@@ -583,10 +698,10 @@ class StateManager:
             return False
 
         # Restore global state
-        self._global = checkpoint.global_state.copy()
+        self._global = _safe_deepcopy(checkpoint.global_state)
 
         # Restore local states
-        self._local = {node_id: state.copy() for node_id, state in checkpoint.local_states.items()}
+        self._local = {node_id: _safe_deepcopy(state) for node_id, state in checkpoint.local_states.items()}
 
         self._notify(StateChange(scope="restore", checkpoint_id=checkpoint_id))
 
@@ -704,9 +819,32 @@ class ExecutionContext:
     for large objects and in-place mutation detection in strict mode.
     """
 
-    def __init__(self, state_manager: StateManager):
+    def __init__(
+        self,
+        state_manager: StateManager,
+        node_id: str | None = None,
+        node_type: str | None = None,
+        node_config: dict[str, Any] | None = None,
+        node_meta: dict[str, Any] | None = None,
+    ):
         self._state = state_manager
+        self._node_id = node_id
+        self._node_type = node_type
+        self._node_config = node_config
+        self._node_meta = node_meta
         self._cache: dict[str, Any] = {}  # CoW cache for large objects
+
+    @property
+    def node_id(self) -> str | None:
+        return self._node_id
+
+    @property
+    def node_type(self) -> str | None:
+        return self._node_type
+
+    @property
+    def node_config(self) -> dict[str, Any]:
+        return self._node_config if self._node_config is not None else self._state.get_global("_node_config", {})
 
     @property
     def execution_id(self) -> str:
@@ -718,11 +856,21 @@ class ExecutionContext:
 
     def get(self, key: str, default: Any = None) -> Any:
         """
-        Get value from global context with CoW support.
+        Get value from node-scoped metadata or global context with CoW support.
 
         For large_object_keys: returns a cached deep copy (CoW)
-        For strict_mode: tracks object ID for mutation detection
+        For strict_mode: tracks snapshot for in-place mutation detection
         """
+        # Node-scoped metadata (isolated per concurrent node execution)
+        if key == "_node_config" and self._node_config is not None:
+            return self._node_config
+        if key == "_node_id" and self._node_id is not None:
+            return self._node_id
+        if key == "_node_type" and self._node_type is not None:
+            return self._node_type
+        if self._node_meta is not None and key in self._node_meta:
+            return self._node_meta[key]
+
         value = self._state.get_global(key, default)
 
         if value is None:
@@ -734,9 +882,10 @@ class ExecutionContext:
                 self._cache[key] = copy.deepcopy(value)
             return self._cache[key]
 
-        # Track object ID for in-place mutation detection in strict mode
-        if self._state._strict_mode and key not in self._cache:
+        # Track snapshot for in-place mutation detection in strict mode
+        if self._state._strict_mode and key not in self._cache and isinstance(value, (list, dict, set)):
             self._state._origin_ids[key] = id(value)
+            self._state._origin_snapshots[key] = _safe_deepcopy(value)
 
         return value
 
@@ -752,32 +901,36 @@ class ExecutionContext:
             self._state.set_global(key, self._cache[key])
         else:
             # Normal object: store deep copy
-            self._state.set_global(key, copy.deepcopy(value))
+            self._state.set_global(key, _safe_deepcopy(value))
 
-        # Update origin ID tracking in strict mode
+        # Update tracking in strict mode
         if self._state._strict_mode:
-            self._state._origin_ids[key] = id(self._state.get_global(key))
+            stored = self._state.get_global(key)
+            self._state._origin_ids[key] = id(stored)
+            if isinstance(stored, (list, dict, set)):
+                self._state._origin_snapshots[key] = _safe_deepcopy(stored)
+            else:
+                self._state._origin_snapshots.pop(key, None)
 
     def post_node_execute(self, node_id: str) -> None:
         """
         Check for in-place mutations after node execution.
 
         Called by the executor after each node completes.
-        Detects if a non-large_object key's value was mutated in-place
+        Detects if a non-large_object mutable container was mutated in-place
         (e.g., list.append(), dict['key'] = value) without going through set().
         """
         if not self._state._strict_mode:
             return
 
-        for key in self._state._origin_ids:
+        for key in list(self._state._origin_snapshots):
             if key in self._state._large_object_keys:
                 continue  # Large objects use CoW, no mutation risk
             current = self._state.get_global(key)
             if current is None:
                 continue
-            current_id = id(current)
-            original_id = self._state._origin_ids[key]
-            if current_id != original_id:
+            original_snapshot = self._state._origin_snapshots[key]
+            if current != original_snapshot:
                 warnings.warn(
                     f"Node '{node_id}' performed in-place mutation on '{key}' "
                     f"without declaring it as large_object. This can cause "
@@ -788,7 +941,8 @@ class ExecutionContext:
                     stacklevel=2,
                 )
                 # Update tracking to avoid repeated warnings
-                self._state._origin_ids[key] = current_id
+                self._state._origin_ids[key] = id(current)
+                self._state._origin_snapshots[key] = _safe_deepcopy(current)
 
     def get_node_output(self, node_id: str, port_name: str) -> Any:
         """Get output from a specific node port."""

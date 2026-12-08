@@ -58,6 +58,6 @@ Follow conventional commits:
 - `test:` — Test changes
 - `chore:` — Build/config changes
 
-## Architecture Overview
+## Documentation
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed architecture documentation.
+See [English Documentation](docs/en/README.md), [中文文档](docs/zh/README.md), and [AGENTS.md](AGENTS.md) for architecture and developer guidelines.

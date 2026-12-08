@@ -315,3 +315,18 @@ class TestCppOperatorWrapper:
 
         # Destructor should not have been called
         assert not hasattr(mock_lib, "destroy_test") or mock_lib.destroy_test.called is False
+
+    @pytest.mark.asyncio
+    async def test_cpp_wrapper_implements_ioperator_execute(self):
+        """CppOperatorWrapper inherits IOperator and supports async execute via JSON ABI."""
+        from agenarc.operators.operator import IOperator
+
+        mock_lib = MagicMock()
+        mock_lib.calc_execute = MagicMock(return_value=b'{"result": 42}')
+        wrapper = CppOperatorWrapper(
+            library=mock_lib, destructor_name="destroy_calc", operator_ptr=999, symbol_name="calc"
+        )
+        assert isinstance(wrapper, IOperator)
+        assert wrapper.name == "cpp.calc"
+        out = await wrapper.execute({"x": 21}, None)
+        assert out == {"result": 42}

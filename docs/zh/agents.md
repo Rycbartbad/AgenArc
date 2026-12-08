@@ -23,7 +23,7 @@
 
 | Agent | 说明 | 关键特性 |
 |-------|------|----------|
-| **my_first_agent** | 多轮对话 | Trigger + Prompt_Builder + LLM_Task |
+| **my_first_agent** | Agent 最小核心（ReAct 框架） | Thought → Action → Observation 循环与多轮记忆 |
 | **qq_bot_agent** | QQ 机器人 | Trigger + LLM_Task + 事件插件（serve 模式） |
 | **euchea** | PDF→代码生成 | Script_Node + LLM_Task + 热键插件（serve 模式） |
 
@@ -112,8 +112,8 @@ my_agent.agrc/
   "edges": [
     {"source": "trigger_1", "sourcePort": "payload", "target": "pb_user", "targetPort": "user"},
     {"source": "pb_user", "sourcePort": "messages", "target": "llm_1", "targetPort": "messages"},
-    {"source": "llm_1", "sourcePort": "response", "target": "pb_assistant", "targetPort": "assistant"},
-    {"source": "llm_1", "sourcePort": "response", "target": "log_1", "targetPort": "message"},
+    {"source": "llm_1", "sourcePort": "content", "target": "pb_assistant", "targetPort": "assistant"},
+    {"source": "llm_1", "sourcePort": "content", "target": "log_1", "targetPort": "message"},
     {"source": "pb_assistant", "target": "trigger_1"}
   ]
 }
@@ -398,15 +398,8 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `payload` | any | 原始输入载荷 |
-| `source` | string | 事件来源：manual, qq, webhook 等 |
-| `user_id` | any | 用户标识 |
-| `group_id` | any | 群组标识（私聊为 0） |
-| `message` | any | 消息内容 |
-| `message_type` | string | 消息类型：'private' 或 'group' |
-| `raw` | any | 原始输入数据 |
-| `timestamp` | integer | 事件时间戳 |
-| `token` | string | 事件令牌（用于鉴权） |
+| `payload` | any | 原始输入或事件消息主载荷 |
+| `meta` | object | 标准化事件元数据（支持直接连线解构 `.source`、`.user_id`、`.group_id`、`.message`、`.message_type`、`.raw`、`.timestamp`、`.token`） |
 
 ---
 
@@ -434,13 +427,15 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 | 端口名 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `messages` | array | [] | 对话消息列表 |
+| `tools` | array | null | 可选动态工具定义（覆盖节点 `config.tools`） |
 
 **输出端口**：
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `response` | string | LLM 生成的响应 |
-| `usage` | object | token 使用统计 |
+| `message` | object | 结构化助手消息对象（可直接连入 `Prompt_Builder.assistant`；支持拖出或 `.` 解构为 `.content`、`.reasoning`、`.tool_calls`、`.has_tool_calls`） |
+| `response` | object | 完整结构化响应对象（包含 `content`、`reasoning`、`tool_calls`、`has_tool_calls`、`message`、`finish_reason`、`usage`、`provider`、`model` 等，支持 `.field` 解构） |
+| `error` | object | 错误信息（请求失败时） |
 
 **config 配置项**：
 
@@ -449,6 +444,12 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 | `provider` | string | 必需 | 提供商名称（如 deepseek、openrouter），与 config.yaml 中的 providers 一致 |
 | `model` | string | provider.default_model | 模型名称，会覆盖 provider 的 default_model |
 | `temperature` | number | 0.7 | 温度参数，控制随机性（0-1） |
+| `max_tokens` | int | - | 最大输出 token 数 |
+| `thinking` | string \| bool | auto | 思考开关：`auto` \| `on` \| `off` |
+| `thinking_effort` | string | - | 思考强度：`none` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` |
+| `thinking_budget` | int | - | 思考 token 预算（Anthropic / Qwen / OpenRouter / Gemini） |
+| `tools` | array \| object | - | 工具 schema 或 `plugin:` / `builtin:` 引用 |
+| `tool_choice` | string \| object | auto | 工具选择策略（`auto` \| `none` \| `required`） |
 | `system_prompt` | string | - | 系统提示词（与 messages 列表区分） |
 
 ---
@@ -481,8 +482,9 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 
 | 端口名 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| `user` | string | null | 用户消息（二选一） |
-| `assistant` | string | null | 助手消息（二选一） |
+| `user` | string | null | 用户消息 |
+| `assistant` | any | null | 助手消息（支持纯文本 `string`，或来自 `LLM_Task.message` 的结构化 `object`） |
+| `tool_results` | any | null | 工具执行消息列表或结果（可与 `assistant` 同节点同时追加） |
 
 **输出端口**：
 
@@ -882,9 +884,9 @@ result = {
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `trigger_user_id` | any | 从 trigger.user_id 透传的数据 |
-| `trigger_message` | any | 从 trigger.message 透传的数据 |
-| `llm_task_response` | any | 从 llm_task.response 透传的数据 |
+| `trigger_payload` | any | 从 trigger.payload 透传的数据 |
+| `trigger_meta` | object | 从 trigger.meta 透传的元数据对象 |
+| `llm_task_message` | object | 从 llm_task.message 透传的助手消息对象 |
 
 当入边不指定 `sourcePort` 时，Join 自动收集上游**所有输出端口**并逐一生成 `{nodeId}_{portName}` 格式的输出端口。
 
@@ -1027,7 +1029,7 @@ result = {
 3. 或将 C++/External 插件放到 `assets/plugins/` 目录（首次运行自动安装到全局）
 4. 在 flow.json 中使用 `type: "Plugin"` 并配置 `config.plugin` 和 `config.function`
 
-详见：[插件开发指南](plugins/README.md)
+详见：[插件开发指南](plugins.md)
 
 ---
 
@@ -1188,15 +1190,8 @@ agenarc serve qq_agent.agrc
 
 | 输出端口 | 类型 | 说明 |
 |---------|------|------|
-| `payload` | object | 完整的标准化事件数据 |
-| `source` | string | 事件来源：qq, webhook, manual |
-| `user_id` | any | 用户标识（来源特定格式） |
-| `group_id` | any | 群组标识（私聊为 0） |
-| `message` | any | 消息内容 |
-| `message_type` | string | 消息类型：'private' 或 'group' |
-| `raw` | any | 原始事件数据 |
-| `timestamp` | integer | 事件时间戳 |
-| `token` | string | 事件令牌（用于鉴权） |
+| `payload` | any | 事件主消息或手动输入载荷 |
+| `meta` | object | 事件元数据（包含 `source`、`user_id`、`group_id`、`message`、`message_type`、`raw`、`timestamp`、`token`，支持 `meta.user_id` 等解构连线） |
 
 **标准化事件格式**：
 
@@ -1220,7 +1215,7 @@ agenarc serve qq_agent.agrc
   "id": "prompt_builder",
   "type": "Prompt_Builder",
   "config": {
-    "history": "{{nodes.trigger.user_id}}"
+    "history": "{{nodes.trigger.meta.user_id}}"
   }
 }
 ```
@@ -1865,18 +1860,14 @@ qq_bot_agent.agrc/
     }
   ],
   "edges": [
-    { "source": "trigger", "sourcePort": "message", "target": "user_history", "targetPort": "user" },
+    { "source": "trigger", "sourcePort": "payload", "target": "user_history", "targetPort": "user" },
     { "source": "user_history", "sourcePort": "messages", "target": "llm_task", "targetPort": "messages" },
-    { "source": "trigger", "sourcePort": "user_id", "target": "join", "targetPort": "user_id" },
-    { "source": "trigger", "sourcePort": "message_type", "target": "join", "targetPort": "message_type" },
-    { "source": "trigger", "sourcePort": "group_id", "target": "join", "targetPort": "group_id" },
-    { "source": "llm_task", "sourcePort": "response", "target": "join", "targetPort": "response" },
-    { "source": "join", "sourcePort": "trigger_user_id", "target": "send_reply", "targetPort": "user_id" },
-    { "source": "join", "sourcePort": "trigger_message_type", "target": "send_reply", "targetPort": "message_type" },
-    { "source": "join", "sourcePort": "trigger_group_id", "target": "send_reply", "targetPort": "group_id" },
-    { "source": "join", "sourcePort": "llm_task_response", "target": "send_reply", "targetPort": "message" },
-    { "source": "llm_task", "sourcePort": "response", "target": "log_output", "targetPort": "data" },
-    { "source": "llm_task", "sourcePort": "response", "target": "assistant_history", "targetPort": "assistant" },
+    { "source": "trigger", "sourcePort": "meta.user_id", "target": "send_reply", "targetPort": "user_id" },
+    { "source": "trigger", "sourcePort": "meta.message_type", "target": "send_reply", "targetPort": "message_type" },
+    { "source": "trigger", "sourcePort": "meta.group_id", "target": "send_reply", "targetPort": "group_id" },
+    { "source": "llm_task", "sourcePort": "message.content", "target": "send_reply", "targetPort": "message" },
+    { "source": "llm_task", "sourcePort": "message.content", "target": "log_output", "targetPort": "data" },
+    { "source": "llm_task", "sourcePort": "message", "target": "assistant_history", "targetPort": "assistant" },
     { "source": "assistant_history", "target": "trigger" }
   ]
 }
@@ -1944,7 +1935,7 @@ A: 使用 Prompt_Builder 节点的 `history` 配置实现多轮对话：
   "edges": [
     {"source": "trigger_1", "sourcePort": "payload", "target": "pb_user", "targetPort": "user"},
     {"source": "pb_user", "sourcePort": "messages", "target": "llm_1", "targetPort": "messages"},
-    {"source": "llm_1", "sourcePort": "response", "target": "pb_assistant", "targetPort": "assistant"},
+    {"source": "llm_1", "sourcePort": "message", "target": "pb_assistant", "targetPort": "assistant"},
     {"source": "pb_assistant", "target": "trigger_1"}
   ]
 }

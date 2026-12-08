@@ -86,7 +86,7 @@ class VFS:
         # VFS permissions (rwx format)
         # If None, no permission checks are performed
         self._permissions = permissions
-        if self._permissions:
+        if self._permissions is not None:
             # Normalize: strip trailing slashes from keys
             self._permissions = {k.rstrip("/"): v for k, v in self._permissions.items()}
 
@@ -118,25 +118,30 @@ class VFS:
         Returns:
             Permission string (e.g., "r--", "rw-", "rwx")
         """
+        if self._permissions is None:
+            return self.PERM_ALL
         if not self._permissions:
-            # No permissions configured (None or empty dict), deny all
-            return "---"
+            # Empty dict permissions configured: deny all
+            return self.DEFAULT_PERMISSION
+
+        # Strip agrc:// scheme prefix before matching
+        normalized = vfs_path[len(self.VFS_SCHEME) :] if vfs_path.startswith(self.VFS_SCHEME) else vfs_path
 
         # Check cache first
-        if vfs_path in self._permission_cache:
-            return self._permission_cache[vfs_path]
+        if normalized in self._permission_cache:
+            return self._permission_cache[normalized]
 
         # Normalize: strip trailing slashes
-        path = vfs_path.strip("/")
+        path = normalized.strip("/")
         if not path:
             result = "r--"
-            self._permission_cache[vfs_path] = result
+            self._permission_cache[normalized] = result
             return result
 
         # 1. Exact path match
         if path in self._permissions:
             result = self._permissions[path]
-            self._permission_cache[vfs_path] = result
+            self._permission_cache[normalized] = result
             return result
 
         parts = path.split("/")
@@ -147,18 +152,18 @@ class VFS:
             parent = "/".join(parts[:i])
             if parent in self._permissions:
                 result = self._permissions[parent]
-                self._permission_cache[vfs_path] = result
+                self._permission_cache[normalized] = result
                 return result
 
         # 3. Top-level directory
         if parts[0] in self._permissions:
             result = self._permissions[parts[0]]
-            self._permission_cache[vfs_path] = result
+            self._permission_cache[normalized] = result
             return result
 
         # Not configured - default to no access
         result = self.DEFAULT_PERMISSION
-        self._permission_cache[vfs_path] = result
+        self._permission_cache[normalized] = result
         return result
 
     def _has_permission(self, vfs_path: str, operation: str) -> bool:
@@ -172,7 +177,7 @@ class VFS:
         Returns:
             True if permitted
         """
-        if not self._permissions:
+        if self._permissions is None:
             return True
 
         perm = self._get_effective_permission(vfs_path)
@@ -188,7 +193,7 @@ class VFS:
         Returns:
             True if directory is accessible
         """
-        if not self._permissions:
+        if self._permissions is None:
             return True
 
         if directory in self._permissions:
@@ -240,11 +245,14 @@ class VFS:
         """
         if not filename:
             return
-        if filename in (".", ".."):
-            raise VFSError("Invalid filename")
-        illegal = set("/\\\0")
-        if any(c in illegal for c in filename):
+        if filename.startswith("/") or "\\" in filename or "\0" in filename:
             raise VFSError("Filename contains illegal characters")
+        segments = filename.split("/")
+        for seg in segments:
+            if seg == "..":
+                raise VFSError("Path traversal detected: '..' is not allowed")
+            if not seg or seg == ".":
+                raise VFSError("Filename contains illegal characters")
 
     def _get_real_path(self, vfs_path: str) -> Path:
         """
@@ -478,6 +486,9 @@ class VFS:
             raise VFSError("Permission denied")
 
         real_path = self._bundle_path / vfs_path
+        resolved = real_path.resolve()
+        if not resolved.is_relative_to(self._bundle_path):
+            raise VFSError("Path traversal detected")
         real_path.mkdir(parents=True, exist_ok=True)
 
     def delete(self, vfs_path: str) -> None:
@@ -521,14 +532,16 @@ class VFS:
 
         src_path = self._get_real_path(src)
 
-        # For destination, build path directly without full parsing
+        # For destination, validate VFS path and bundle containment
         if not dst.startswith(self.VFS_SCHEME):
             dst = self.VFS_SCHEME + dst
-        dst_vfs_path = dst[len(self.VFS_SCHEME) :].strip("/")
-        dst_path = self._bundle_path / dst_vfs_path
+        dst_path = self._get_real_path(dst)
+        if not dst_path.resolve().is_relative_to(self._bundle_path):
+            raise VFSError("Path traversal detected")
 
         import shutil
 
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src_path), str(dst_path))
 
     def metadata(self, vfs_path: str) -> dict:

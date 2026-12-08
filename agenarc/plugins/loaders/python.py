@@ -66,6 +66,10 @@ class PythonPluginLoader:
                 with open(manifest_path, encoding="utf-8") as f:
                     manifest = json.load(f)
 
+                # Skip manifests explicitly targeting another loader (cpp / external)
+                if manifest.get("loader", "python") != "python":
+                    continue
+
                 from agenarc.plugins.hot_loader import PluginInfo
 
                 plugin_info = PluginInfo(

@@ -244,6 +244,7 @@ class TestEnums:
         assert NodeType.MEMORY_IO.value == "Memory_I/O"
         assert NodeType.SCRIPT_NODE.value == "Script_Node"
         assert NodeType.SUBGRAPH.value == "SubGraph"
+        assert NodeType.TOOL_EXECUTOR.value == "Tool_Executor"
         assert NodeType.LOG.value == "Log"
 
     def test_error_strategy_values(self):
@@ -259,6 +260,7 @@ class TestEnums:
         assert ConditionOperator.NE.value == "ne"
         assert ConditionOperator.GT.value == "gt"
         assert ConditionOperator.CONTAINS.value == "contains"
+        assert ConditionOperator.NOT_CONTAINS.value == "notContains"
         assert ConditionOperator.EXISTS.value == "exists"
 
     def test_trigger_source_values(self):

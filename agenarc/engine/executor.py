@@ -13,17 +13,18 @@ Architecture:
 """
 
 import asyncio
+import inspect
 import logging
 import uuid
 from dataclasses import dataclass, field
-from enum import Enum, auto
+from enum import Enum, StrEnum, auto
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-logger = logging.getLogger(__name__)
-
 from agenarc.engine.evaluator import resolve_vfs_and_template
+from agenarc.engine.hooks import ExecutionHook, dispatch_hook
 from agenarc.engine.state import ExecutionContext, StateManager
-from agenarc.engine.trace import TraceCollector
+from agenarc.engine.trace import TraceCollector, _extract_tokens
 from agenarc.graph.traversal import GraphTraversal
 from agenarc.protocol.loader import ProtocolLoader
 from agenarc.protocol.schema import (
@@ -36,20 +37,22 @@ from agenarc.protocol.schema import (
     Permissions,
 )
 
+logger = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from agenarc.operators.operator import IOperator
     from agenarc.plugins.manager import PluginManager
 
 
-class NodeStatus(Enum):
+class NodeStatus(StrEnum):
     """Node execution status."""
 
-    PENDING = auto()
-    RUNNING = auto()
-    COMPLETED = auto()
-    FAILED = auto()
-    SKIPPED = auto()
-    WAITING = auto()
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    WAITING = "waiting"
 
 
 class ExecutionMode(Enum):
@@ -105,20 +108,24 @@ class ExecutionEngine:
         plugin_manager: Optional["PluginManager"] = None,
         max_parallel: int = 4,
         enable_checkpoint: bool = True,
+        checkpoint_dir: Path | None = None,
     ):
         self.plugin_manager = plugin_manager
         self.max_parallel = max_parallel
         self.enable_checkpoint = enable_checkpoint
+        self._checkpoint_dir = checkpoint_dir
 
         # Internal state
         self._graph: Graph | None = None
         self._traversal: GraphTraversal | None = None
         self._state: StateManager | None = None
         self._operators: dict[str, IOperator] = {}
+        self._prepared_operators: set[str] = set()
         self._adjacency: dict[str, list[str]] = {}  # For loop support
 
-        # Manifest permissions (for Trust-based Autonomy)
+        # Manifest permissions (for Trust-based Autonomy) & immutable paths
         self._permissions: Permissions = Permissions()
+        self._immutable_nodes: list[str] = []
 
         # Bundle path for VFS resolution
         self._bundle_path: Any | None = None
@@ -126,6 +133,7 @@ class ExecutionEngine:
         # Execution tracking
         self._node_statuses: dict[str, NodeStatus] = {}
         self._node_errors: dict[str, Exception] = {}
+        self._has_error_skip: bool = False
         self._execution_id: str = ""
 
         # Built-in operators registry
@@ -141,9 +149,23 @@ class ExecutionEngine:
         self._trace: TraceCollector = TraceCollector()
         self._exec_count: int = 0
         self._current_exec_id: str = ""
+        self._current_exec_mode: ExecutionMode = ExecutionMode.ASYNC
 
         # Router iteration tracking for cycle detection
         self._router_iterations: dict[str, int] = {}
+
+        # Lifecycle hooks (used by VisualizationServer / SDK observers)
+        self._hooks: list[ExecutionHook] = []
+
+    def add_hook(self, hook: ExecutionHook) -> None:
+        """Register an ExecutionHook observer."""
+        if hook not in self._hooks:
+            self._hooks.append(hook)
+
+    def remove_hook(self, hook: ExecutionHook) -> None:
+        """Unregister an ExecutionHook observer."""
+        if hook in self._hooks:
+            self._hooks.remove(hook)
 
     def load_manifest(self, manifest_path: Any) -> None:
         """
@@ -168,6 +190,8 @@ class ExecutionEngine:
                 data = json.load(f)
 
             permissions_data = data.get("permissions", {})
+            # Support both rwx directory dicts ({"prompts": "r--", ...}) and legacy boolean keys
+            rwx_perms = {k: v for k, v in permissions_data.items() if isinstance(v, str) and len(v) == 3}
             self._permissions = Permissions(
                 allow_script_read=permissions_data.get("allow_script_read", True),
                 allow_script_write=permissions_data.get("allow_script_write", False),
@@ -179,7 +203,11 @@ class ExecutionEngine:
                 autonomy_level=AutonomyLevel(permissions_data.get("autonomy_level", "level_1")),
                 gas_budget=permissions_data.get("gas_budget", 1000),
                 max_memory_mb=permissions_data.get("max_memory_mb", 128),
+                vfs_permissions=rwx_perms if rwx_perms else None,
             )
+            raw_immutable = data.get("immutable_nodes", [])
+            if isinstance(raw_immutable, list):
+                self._immutable_nodes = [str(item) for item in raw_immutable]
         except Exception as e:
             logger.warning("Failed to load manifest, using defaults: %s", e)
 
@@ -192,6 +220,13 @@ class ExecutionEngine:
             operator_class: Operator class
         """
         self._builtin_operators[node_type] = operator_class
+
+    def register_default_operators(self) -> None:
+        """Register all standard built-in operators via OperatorRegistry."""
+        from agenarc.operators.registry import get_default_registry
+
+        for node_type, op_cls in get_default_registry().as_dict().items():
+            self._builtin_operators[node_type] = op_cls
 
     def set_bundle_path(self, bundle_path: Any) -> None:
         """
@@ -270,13 +305,16 @@ class ExecutionEngine:
         if errors:
             raise ValueError(f"Graph validation errors: {', '.join(errors)}")
 
-        # Reset execution state
+        # Reset execution state and operator cache
         self._node_statuses = {node.id: NodeStatus.PENDING for node in self._graph.nodes}
         self._node_errors = {}
+        self._operators.clear()
+        self._prepared_operators.clear()
+        self._router_iterations.clear()
 
     def get_operator(self, node: Node) -> Optional["IOperator"]:
         """
-        Get operator for a node.
+        Get operator for a node (cached per node.id for stateful / client reuse).
 
         Args:
             node: Node to get operator for
@@ -284,29 +322,60 @@ class ExecutionEngine:
         Returns:
             Operator instance or None
         """
+        if node.id in self._operators:
+            return self._operators[node.id]
+
+        node_config = node.config.data if node.config and node.config.data else node.metadata.get("config", {})
+
         # Plugin node type - always use plugin manager
         if node.type == NodeType.PLUGIN:
             if self.plugin_manager:
-                config = node.metadata.get("config", {})
-                plugin_name = config.get("plugin", "")
-                function_name = config.get("function", "")
+                plugin_name = node_config.get("plugin", "")
+                function_name = node_config.get("function", "")
                 if plugin_name and function_name:
-                    return self.plugin_manager.get_operator(plugin_name, function_name)
+                    op = self.plugin_manager.get_operator(plugin_name, function_name)
+                    if op is not None:
+                        self._operators[node.id] = op
+                    return op
             return None
 
         # Check built-in operators first
         if node.type.value in self._builtin_operators:
             operator_class = self._builtin_operators[node.type.value]
-            return operator_class()
+            op = operator_class()
+            self._operators[node.id] = op
+            return op
 
         # Check plugin manager for unknown types (backward compatibility)
         if self.plugin_manager:
-            config = node.metadata.get("config", {})
-            plugin_name = config.get("plugin", "builtin")
-            function_name = config.get("function", "")
-            return self.plugin_manager.get_operator(plugin_name, function_name)
+            plugin_name = node_config.get("plugin", "builtin")
+            function_name = node_config.get("function", "")
+            op = self.plugin_manager.get_operator(plugin_name, function_name)
+            if op is not None:
+                self._operators[node.id] = op
+            return op
 
         return None
+
+    async def close(self) -> None:
+        """Clean up all cached operator instances."""
+        for op in self._operators.values():
+            cleanup_fn = getattr(op, "cleanup", None)
+            if callable(cleanup_fn):
+                try:
+                    res = cleanup_fn()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception as e:
+                    logger.warning("Operator cleanup failed for %s: %s", getattr(op, "name", op), e)
+        self._operators.clear()
+        self._prepared_operators.clear()
+
+    async def __aenter__(self) -> "ExecutionEngine":
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        await self.close()
 
     async def execute(
         self, initial_inputs: dict[str, Any] = None, mode: ExecutionMode = ExecutionMode.ASYNC
@@ -327,11 +396,21 @@ class ExecutionEngine:
         if not self._graph:
             raise RuntimeError("No graph loaded. Call load_protocol() first.")
 
-        # Initialize execution
+        # Initialize per-execution tracking
         self._execution_id = str(uuid.uuid4())
+        self._node_statuses = {node.id: NodeStatus.PENDING for node in self._graph.nodes}
+        self._node_errors = {}
+        self._has_error_skip = False
+        self._router_iterations.clear()
+
         # Reuse existing state if already set (e.g., from REPL session)
         if self._state is None:
-            self._state = StateManager(auto_checkpoint=self.enable_checkpoint)
+            cp_manager = None
+            if self.enable_checkpoint and self._checkpoint_dir is not None:
+                from agenarc.engine.state import CheckpointManager
+
+                cp_manager = CheckpointManager(checkpoint_dir=self._checkpoint_dir)
+            self._state = StateManager(auto_checkpoint=self.enable_checkpoint, checkpoint_manager=cp_manager)
             # Use first source node as graph_id, or "graph" if no nodes
             source_nodes = self._find_source_nodes()
             graph_id = source_nodes[0].id if source_nodes else "graph"
@@ -351,24 +430,19 @@ class ExecutionEngine:
         self._state.set_global("_manifest_autonomy_level", autonomy_value)
         self._state.set_global("_gas_budget", self._permissions.gas_budget)
         self._state.set_global("_max_memory_mb", self._permissions.max_memory_mb)
+        if self._immutable_nodes:
+            self._state.set_global("_immutable_nodes", list(self._immutable_nodes))
 
-        # Set bundle path for VFS resolution
+        # Set bundle path and rwx VFS permissions
         if self._bundle_path:
             self._state.set_global("_bundle_path", self._bundle_path)
-            # Convert permissions to dict if it's a Permissions object
-            perms: dict[str, Any] | Permissions = self._permissions
-            if isinstance(perms, Permissions):
-                perms = {
-                    "allow_script_read": perms.allow_script_read,
-                    "allow_script_write": perms.allow_script_write,
-                    "allow_prompt_read": perms.allow_prompt_read,
-                    "allow_prompt_write": perms.allow_prompt_write,
-                }
-            self._state.set_global("_vfs_permissions", perms)
+            self._state.set_global("_vfs_permissions", self._permissions.to_vfs_permissions())
 
         # Get entry point(s) - auto-detect if not specified
         entry_nodes = self._get_entry_nodes()
 
+        # Store active execution mode for SubGraph propagation
+        self._current_exec_mode = mode
         # Initialize execution tracing
         self._current_exec_id = f"exec_{self._exec_count}"
         await self._trace.start_execution(self._current_exec_id)
@@ -377,6 +451,7 @@ class ExecutionEngine:
         # Track execution
         self._running = True
         start_time = asyncio.get_event_loop().time()
+        await dispatch_hook(self._hooks, "on_execution_start", self._execution_id)
 
         try:
             # Execute from entry point(s)
@@ -397,6 +472,7 @@ class ExecutionEngine:
                 self._state.rollback_transaction()
 
             duration_ms = (asyncio.get_event_loop().time() - start_time) * 1000
+            await dispatch_hook(self._hooks, "on_execution_end", self._execution_id, "failed")
             return GraphResult(
                 execution_id=self._execution_id,
                 status="failed",
@@ -410,19 +486,21 @@ class ExecutionEngine:
 
         duration_ms = (asyncio.get_event_loop().time() - start_time) * 1000
 
-        # Determine overall status
+        # Determine overall status (only error-induced SKIP produces "partial";
+        # normal Router branch pruning still counts as "success").
         has_failed = any(s == NodeStatus.FAILED for s in self._node_statuses.values())
-        has_skipped = any(s == NodeStatus.SKIPPED for s in self._node_statuses.values())
 
         if has_failed:
             status = "failed"
             # Rollback on failure even if committed above
             if self._state.in_transaction:
                 self._state.rollback_transaction()
-        elif has_skipped:
+        elif self._has_error_skip:
             status = "partial"
         else:
             status = "success"
+
+        await dispatch_hook(self._hooks, "on_execution_end", self._execution_id, status)
 
         return GraphResult(
             execution_id=self._execution_id,
@@ -434,49 +512,67 @@ class ExecutionEngine:
 
     async def _execute_sync(self, entry_nodes: list[Node]) -> None:
         """
-        Synchronous execution (sequential).
+        Synchronous execution (sequential, respects Router pruning and loops).
 
         Args:
             entry_nodes: Entry point node(s)
         """
-        if self._graph is None or self._traversal is None:
-            return
-
-        # Collect execution orders from all entry nodes and merge
-        all_order: list[str] = []
-        seen: set[str] = set()
-
-        for entry_node in entry_nodes:
-            order = self._traversal.get_execution_order(entry_node.id)
-            for node_id in order:
-                if node_id not in seen:
-                    all_order.append(node_id)
-                    seen.add(node_id)
-
-        for node_id in all_order:
-            node = self._graph.get_node(node_id)
-            if node:
-                await self._execute_node(node)
+        await self._execute_graph_loop(entry_nodes, max_parallel=1)
 
     async def _execute_async(self, entry_nodes: list[Node]) -> None:
         """
-        Async execution with dependency tracking.
-
-        Supports Router-based loops where Router can route to previously
-        executed nodes, forming a cycle.
+        Async execution with dependency tracking, branch pruning, and loop support.
 
         Args:
             entry_nodes: Entry point node(s)
         """
+        await self._execute_graph_loop(entry_nodes, max_parallel=1)
+
+    async def _execute_parallel(self, entry_nodes: list[Node]) -> None:
+        """
+        Parallel execution with concurrency limiting, branch pruning, and loop support.
+
+        Args:
+            entry_nodes: Entry point node(s)
+        """
+        await self._execute_graph_loop(entry_nodes, max_parallel=max(1, self.max_parallel))
+
+    async def _execute_graph_loop(self, entry_nodes: list[Node], max_parallel: int = 1) -> None:
+        """
+        Unified graph scheduler supporting sequential, async, and bounded parallel modes.
+
+        Features:
+        - Back-edge awareness so feedback loops do not deadlock on initial pass
+        - Router branch pruning (marks unselected exclusive downstream nodes SKIPPED)
+        - Router loop re-entry bounded by per-router max_iterations (default 100)
+        """
         if self._graph is None or self._traversal is None:
             return
 
+        back_edges = self._traversal.find_back_edges()
+        session_edges: set[tuple[str, str]] = set()
+        for edge in self._graph.edges:
+            if not edge.sourcePort:
+                tgt = self._graph.get_node(edge.target)
+                if tgt is not None and tgt.type == NodeType.TRIGGER:
+                    session_edges.add((edge.source, edge.target))
+        loop_back_edges = back_edges - session_edges
         executed: set[str] = set()
+        skipped: set[str] = set()
         pending: set[str] = {node.id for node in self._graph.nodes}
+        armed_jumps: dict[str, list[tuple[str, str]]] = {}
+        semaphore = asyncio.Semaphore(max_parallel) if max_parallel > 1 else None
+
+        async def run_one(node: Node) -> tuple[Node, dict[str, Any] | None]:
+            if semaphore is not None:
+                async with semaphore:
+                    out = await self._execute_node_with_tracking(node)
+                    return node, out
+            out = await self._execute_node_with_tracking(node)
+            return node, out
 
         while pending and self._running:
-            # Find nodes ready to execute
-            ready = self._traversal.get_ready_nodes(executed, pending)
+            ready = self._traversal.get_ready_nodes(executed, pending, ignored_edges=back_edges, skipped=skipped)
 
             if not ready:
                 if pending:
@@ -484,54 +580,279 @@ class ExecutionEngine:
                     raise RuntimeError(f"Deadlock detected. Remaining nodes: {remaining}")
                 break
 
-            # Execute ready nodes
-            for node_id in ready:
-                node = self._graph.get_node(node_id)
-                if not node:
+            results: list[tuple[Node, dict[str, Any] | None]] = []
+            if max_parallel > 1 and len(ready) > 1:
+                tasks = []
+                for node_id in ready:
+                    node = self._graph.get_node(node_id)
+                    if node:
+                        tasks.append(asyncio.create_task(run_one(node)))
+                gathered = await asyncio.gather(*tasks, return_exceptions=True)
+                for item in gathered:
+                    if isinstance(item, BaseException):
+                        raise item
+                    results.append(item)
+            else:
+                for node_id in ready:
+                    if not self._running:
+                        break
+                    node = self._graph.get_node(node_id)
+                    if not node:
+                        pending.discard(node_id)
+                        continue
+                    results.append(await run_one(node))
+
+            for node, outputs in results:
+                reentered_self = False
+                if node.type.value == "Router":
+                    reentered_self = await self._handle_router_post_execute(
+                        node,
+                        outputs,
+                        executed,
+                        pending,
+                        skipped,
+                        back_edges=back_edges,
+                        loop_back_edges=loop_back_edges,
+                        armed_jumps=armed_jumps,
+                    )
+                if not reentered_self:
+                    executed.add(node.id)
+                    pending.discard(node.id)
+
+                # Trigger armed back-edge jumps once the loop tail node completes
+                if node.id in armed_jumps:
+                    jumps = armed_jumps.pop(node.id)
+                    for loop_head, router_id in jumps:
+                        head_region = self._collect_loop_region_nodes(loop_head, router_id, ignored_edges=back_edges)
+                        for ln in head_region:
+                            executed.discard(ln)
+                            skipped.discard(ln)
+                            pending.add(ln)
+                            self._node_statuses[ln] = NodeStatus.PENDING
+
+    async def _handle_router_post_execute(
+        self,
+        node: Node,
+        outputs: dict[str, Any] | None,
+        executed: set[str],
+        pending: set[str],
+        skipped: set[str],
+        back_edges: set[tuple[str, str]] | None = None,
+        loop_back_edges: set[tuple[str, str]] | None = None,
+        armed_jumps: dict[str, list[tuple[str, str]]] | None = None,
+    ) -> bool:
+        """
+        Handle Router branch selection, unselected branch pruning, and loop re-entry.
+
+        Supports both direct Router back-edges (step -> router -> step) and
+        forward-branch loops (head -> router -> branch -> tail -> head).
+
+        Returns:
+            True if the Router node itself was re-queued for another loop iteration.
+        """
+        if self._graph is None:
+            return False
+
+        back_edge_set = back_edges or set()
+        jump_back_edge_set = loop_back_edges if loop_back_edges is not None else back_edge_set
+
+        selected_raw = outputs.get("_selected", []) if outputs else []
+        selected = [selected_raw] if isinstance(selected_raw, str) else list(selected_raw)
+
+        # Record routing branches in trace
+        router_children = []
+        for port in selected:
+            target = self._find_routing_target(node.id, port)
+            if target:
+                router_children.append({"port": port, "target": target})
+        if router_children:
+            await self._trace.add_children(self._current_exec_id, node.id, router_children)
+
+        # Track iteration count per router to prevent infinite loops
+        node_config = node.config.data if node.config and node.config.data else node.metadata.get("config", {})
+        max_iter = int(node_config.get("max_iterations", 100))
+        router_key = f"router_{node.id}"
+        self._router_iterations[router_key] = self._router_iterations.get(router_key, 0) + 1
+        if self._router_iterations[router_key] > max_iter:
+            raise RuntimeError(
+                f"Router '{node.id}' exceeded {max_iter} iterations. "
+                "Possible infinite loop in graph. "
+                "Increase max_iterations in node config if this is intentional."
+            )
+
+        outgoing = self._graph.get_outgoing_edges(node.id)
+        selected_set = set(selected)
+        selected_targets: list[str] = []
+        unselected_targets: list[str] = []
+        for edge in outgoing:
+            if edge.sourcePort in selected_set:
+                selected_targets.append(edge.target)
+            elif edge.sourcePort:
+                unselected_targets.append(edge.target)
+
+        # Prune unselected branches (unless also reachable from selected targets or active nodes)
+        if unselected_targets:
+            unselected_downstream = self._collect_reachable(set(unselected_targets), ignored_edges=back_edge_set)
+            active_roots = set(selected_targets) | ({nid for nid in pending if nid != node.id} - unselected_downstream)
+            active_reachable = self._collect_reachable(active_roots, ignored_edges=back_edge_set)
+            for utarget in unselected_targets:
+                if utarget in active_reachable:
                     continue
+                for prune_id in self._collect_prunable(utarget, active_reachable, ignored_edges=back_edge_set):
+                    if prune_id in pending and prune_id != node.id:
+                        pending.discard(prune_id)
+                        skipped.add(prune_id)
+                        self._node_statuses[prune_id] = NodeStatus.SKIPPED
+                        await dispatch_hook(self._hooks, "on_node_skip", prune_id, self._execution_id)
 
-                # Execute the node
-                outputs = await self._execute_node_with_tracking(node)
+        # Handle loop re-entry and forward-branch loops
+        reentered_self = False
+        for target in selected_targets:
+            forward_from_target = self._collect_reachable({target}, ignored_edges=back_edge_set)
+            is_direct_back_loop = node.id in forward_from_target
 
-                # Handle Router multi-branch routing
-                # Router can output multiple branches in parallel
-                if node.type.value == "Router" and outputs:
-                    selected = outputs.get("_selected", [])
-                    if isinstance(selected, str):
-                        selected = [selected]
+            if is_direct_back_loop and target in executed:
+                loop_nodes = self._collect_loop_region_nodes(target, node.id)
+                for ln in loop_nodes:
+                    executed.discard(ln)
+                    skipped.discard(ln)
+                    pending.add(ln)
+                    self._node_statuses[ln] = NodeStatus.PENDING
+                    if ln == node.id:
+                        reentered_self = True
+                continue
 
-                    # Record routing branches in trace
-                    router_children = []
-                    for port in selected:
-                        target = self._find_routing_target(node_id, port)
-                        if target:
-                            router_children.append({"port": port, "target": target})
-                    if router_children:
-                        await self._trace.add_children(self._current_exec_id, node_id, router_children)
+            # Check if target leads to a loop back-edge (u, h) where h reaches this router
+            matched_back_jumps: list[tuple[str, str]] = []
+            for u, h in jump_back_edge_set:
+                if u in forward_from_target:
+                    forward_from_h = self._collect_reachable({h}, ignored_edges=back_edge_set)
+                    if node.id in forward_from_h:
+                        matched_back_jumps.append((u, h))
 
-                    # Track iteration count per loop head to prevent infinite loops
-                    router_key = f"router_{node_id}"
-                    self._router_iterations[router_key] = self._router_iterations.get(router_key, 0) + 1
-                    if self._router_iterations[router_key] > 100:
-                        raise RuntimeError(
-                            f"Router '{node_id}' exceeded 100 iterations. "
-                            "Possible infinite loop in graph. "
-                            "Increase max_iterations in node config if this is intentional."
-                        )
+            if matched_back_jumps:
+                if target in executed or target in skipped:
+                    for u, _h in matched_back_jumps:
+                        seg = self._collect_loop_region_nodes(target, u, ignored_edges=back_edge_set)
+                        for ln in seg:
+                            executed.discard(ln)
+                            skipped.discard(ln)
+                            pending.add(ln)
+                            self._node_statuses[ln] = NodeStatus.PENDING
+                if armed_jumps is not None:
+                    for u, h in matched_back_jumps:
+                        entries = armed_jumps.setdefault(u, [])
+                        if (h, node.id) not in entries:
+                            entries.append((h, node.id))
+            elif target in executed:
+                loop_nodes = self._collect_loop_region_nodes(target, node.id)
+                for ln in loop_nodes:
+                    executed.discard(ln)
+                    skipped.discard(ln)
+                    pending.add(ln)
+                    self._node_statuses[ln] = NodeStatus.PENDING
+                    if ln == node.id:
+                        reentered_self = True
+            elif target in skipped:
+                # Re-activate previously pruned branch and its skipped downstream nodes
+                for reactivate_id in self._collect_reachable({target}, ignored_edges=back_edge_set):
+                    if reactivate_id in skipped:
+                        skipped.discard(reactivate_id)
+                        pending.add(reactivate_id)
+                        self._node_statuses[reactivate_id] = NodeStatus.PENDING
 
-                    for port in selected:
-                        # Find edge with matching sourcePort
-                        routing_target = self._find_routing_target(node_id, port)
-                        if routing_target:
-                            # If target was already executed, this creates a loop
-                            # Remove from executed to allow re-execution
-                            if routing_target in executed:
-                                executed.discard(routing_target)
-                            pending.add(routing_target)
+        return reentered_self
 
-                # Normal completion
-                executed.add(node_id)
-                pending.discard(node_id)
+    def _collect_reachable(self, roots: set[str], ignored_edges: set[tuple[str, str]] | None = None) -> set[str]:
+        """Collect all node IDs reachable from the given root node IDs."""
+        visited: set[str] = set()
+        stack = list(roots)
+        ignored = ignored_edges or set()
+        while stack:
+            curr = stack.pop()
+            if curr in visited:
+                continue
+            visited.add(curr)
+            for nxt in self._adjacency.get(curr, []):
+                if (curr, nxt) in ignored:
+                    continue
+                if nxt not in visited:
+                    stack.append(nxt)
+        return visited
+
+    def _collect_prunable(
+        self,
+        start_id: str,
+        active_reachable: set[str],
+        ignored_edges: set[tuple[str, str]] | None = None,
+    ) -> list[str]:
+        """Collect downstream nodes exclusively reachable from an unselected branch."""
+        pruned: list[str] = []
+        visited: set[str] = set()
+        stack = [start_id]
+        ignored = ignored_edges or set()
+        while stack:
+            curr = stack.pop()
+            if curr in visited or curr in active_reachable:
+                continue
+            visited.add(curr)
+            pruned.append(curr)
+            for nxt in self._adjacency.get(curr, []):
+                if (curr, nxt) in ignored:
+                    continue
+                if nxt not in visited and nxt not in active_reachable:
+                    stack.append(nxt)
+        return pruned
+
+    def _collect_loop_region_nodes(
+        self,
+        target_id: str,
+        router_id: str,
+        ignored_edges: set[tuple[str, str]] | None = None,
+    ) -> set[str]:
+        """Collect nodes on paths from target_id to router_id (inclusive)."""
+        if target_id == router_id:
+            return {router_id}
+        ignored = ignored_edges or set()
+        # Forward reachable from target_id without crossing past router_id
+        forward: set[str] = set()
+        stack = [target_id]
+        while stack:
+            curr = stack.pop()
+            if curr in forward:
+                continue
+            forward.add(curr)
+            if curr == router_id:
+                continue
+            for nxt in self._adjacency.get(curr, []):
+                if (curr, nxt) in ignored:
+                    continue
+                if nxt not in forward:
+                    stack.append(nxt)
+
+        if router_id not in forward:
+            return {target_id}
+
+        # Backward reachable from router_id within forward set
+        reverse_adj: dict[str, list[str]] = {n: [] for n in forward}
+        for u in forward:
+            for v in self._adjacency.get(u, []):
+                if (u, v) in ignored:
+                    continue
+                if v in forward:
+                    reverse_adj[v].append(u)
+
+        region: set[str] = set()
+        bstack = [router_id]
+        while bstack:
+            curr = bstack.pop()
+            if curr in region:
+                continue
+            region.add(curr)
+            for prev in reverse_adj.get(curr, []):
+                if prev not in region:
+                    bstack.append(prev)
+        return region
 
     def _find_routing_target(self, source_node_id: str, source_port: str) -> str | None:
         """
@@ -594,49 +915,6 @@ class ExecutionEngine:
 
         return result
 
-    async def _execute_parallel(self, entry_nodes: list[Node]) -> None:
-        """
-        Parallel execution with concurrency limiting.
-
-        Args:
-            entry_nodes: Entry point node(s)
-        """
-        if self._graph is None or self._traversal is None:
-            return
-
-        semaphore = asyncio.Semaphore(self.max_parallel)
-        executed: set[str] = set()
-        pending: set[str] = {node.id for node in self._graph.nodes}
-
-        async def execute_with_semaphore(node: Node) -> None:
-            async with semaphore:
-                await self._execute_node(node)
-                executed.add(node.id)
-                pending.discard(node.id)
-
-        tasks = []
-
-        while pending and self._running:
-            ready = self._traversal.get_ready_nodes(executed, pending)
-
-            if not ready:
-                if pending:
-                    remaining = list(pending)
-                    raise RuntimeError(f"Deadlock detected. Remaining nodes: {remaining}")
-                break
-
-            # Launch parallel tasks
-            for node_id in ready:
-                node = self._graph.get_node(node_id)
-                if node:
-                    task = asyncio.create_task(execute_with_semaphore(node))
-                    tasks.append(task)
-
-            # Wait for current batch
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-                tasks = []
-
     async def _execute_node(self, node: Node) -> None:
         """
         Execute a single node.
@@ -661,19 +939,10 @@ class ExecutionEngine:
         if self._state is None:
             return None
 
-        context = ExecutionContext(self._state)
-
-        # Check for checkpoint restoration
-        if self.enable_checkpoint:
-            checkpoint_key = f"checkpoint_{node.id}"
-            saved_checkpoint = context.get(checkpoint_key)
-            if saved_checkpoint:
-                self._state.restore(saved_checkpoint)
-
         # Update status
         self._node_statuses[node.id] = NodeStatus.RUNNING
 
-        # Get operator
+        # Get operator (cached per node.id)
         operator = self.get_operator(node)
 
         if not operator:
@@ -683,10 +952,12 @@ class ExecutionEngine:
             await self._trace.end_node(self._current_exec_id, node.id, outputs={})
             return None
 
-        # Create context getter for template resolution
+        # Create context getter for template resolution (block internal _ keys)
         _state = self._state
 
         def context_getter(key: str) -> Any:
+            if key.startswith("_"):
+                return None
             return _state.get_global(key)
 
         # Create bundle path getter for VFS resolution
@@ -703,42 +974,83 @@ class ExecutionEngine:
             inputs, context_getter, bundle_path_getter, permissions_getter(), allow_missing=True
         )
 
-        # Set node config in context for operators to access
-        # Templates in config are resolved at execution time
-        node_config = node.metadata.get("config", {})
+        # Resolve node config from node.config.data (or legacy metadata.config)
+        raw_config = node.config.data if node.config and node.config.data else node.metadata.get("config", {})
         node_config = resolve_vfs_and_template(
-            node_config, context_getter, bundle_path_getter, permissions_getter(), allow_missing=True
+            raw_config, context_getter, bundle_path_getter, permissions_getter(), allow_missing=True
         )
-        # Strip sensitive keys (api_key, token, secret, password) from context
-        # LLM_Task etc. read credentials from config.py directly, not from context
-        _sensitive_keys = {"api_key", "key", "token", "secret", "password"}
-        node_config = {k: v for k, v in node_config.items() if not any(s in k.lower() for s in _sensitive_keys)}
-        context.set("_node_type", node.type.value)
-        context.set("_node_config", node_config)
+        # Strip secret keys without stripping legitimate keys like "key" or "_context_key"
+        _exact_secrets = {
+            "api_key",
+            "apikey",
+            "access_token",
+            "refresh_token",
+            "auth_token",
+            "token",
+            "secret",
+            "client_secret",
+            "password",
+            "passwd",
+        }
+        node_config = {
+            k: v
+            for k, v in node_config.items()
+            if k.lower() not in _exact_secrets
+            and not k.lower().endswith(("_api_key", "_secret", "_password", "_token"))
+        }
 
-        # Set node ID in context for operators to access
-        context.set("_node_id", node.id)
+        # Build isolated node-scoped metadata (never written to global StateManager)
+        async def _emit_token(chunk: str) -> None:
+            await dispatch_hook(self._hooks, "on_token_chunk", node.id, self._execution_id, chunk)
 
-        # Initialize Router/Join context dependencies
+        async def _emit_reasoning(chunk: str) -> None:
+            await dispatch_hook(self._hooks, "on_reasoning_chunk", node.id, self._execution_id, chunk)
+
+        node_meta: dict[str, Any] = {
+            "_plugin_manager": self.plugin_manager,
+            "_operator_registry": self._builtin_operators,
+            "_trace_collector": self._trace,
+            "_execution_mode": self._current_exec_mode,
+            "_on_token_chunk": _emit_token,
+            "_on_reasoning_chunk": _emit_reasoning,
+        }
         if node.type.value == "Router":
-            context.set("_router_conditions", node_config.get("conditions", []))
-            context.set("_router_default", node_config.get("default", ""))
+            node_meta["_router_conditions"] = node_config.get("conditions", [])
+            node_meta["_router_default"] = node_config.get("default", "")
         elif node.type.value == "Join":
-            context.set("_join_strategy", node_config.get("strategy", "merge"))
+            node_meta["_join_strategy"] = node_config.get("strategy", "merge")
             incoming = (
                 [{"source": e.source, "sourcePort": e.sourcePort} for e in self._graph.get_incoming_edges(node.id)]
                 if self._graph
                 else []
             )
-            context.set("_incoming_edges", incoming)
+            node_meta["_incoming_edges"] = incoming
 
-        # Create checkpoint before execution
+        context = ExecutionContext(
+            self._state,
+            node_id=node.id,
+            node_type=node.type.value,
+            node_config=node_config,
+            node_meta=node_meta,
+        )
+
+        # Call operator.prepare() once before first execution
+        if node.id not in self._prepared_operators:
+            prepare_fn = getattr(operator, "prepare", None)
+            if callable(prepare_fn):
+                res = prepare_fn()
+                if inspect.isawaitable(res):
+                    await res
+            self._prepared_operators.add(node.id)
+
+        # Create pre-node checkpoint (for retry / fault recovery)
         if self.enable_checkpoint and node.checkpoint:
             checkpoint_id = self._state.checkpoint(f"pre_{node.id}")
             context.set(f"checkpoint_{node.id}", checkpoint_id)
 
-        # Trace node execution start
+        # Trace node execution start and notify hooks
         await self._trace.start_node(self._current_exec_id, node.id, node.type.value, node.label, inputs)
+        await dispatch_hook(self._hooks, "on_node_start", node.id, self._execution_id)
 
         try:
             # Execute operator
@@ -754,20 +1066,21 @@ class ExecutionEngine:
             self._node_statuses[node.id] = NodeStatus.COMPLETED
 
             # Trace node execution end (success)
-            tokens = None
-            if outputs and isinstance(outputs, dict) and "usage" in outputs:
-                usage = outputs["usage"]
-                if isinstance(usage, dict):
-                    tokens = {
-                        "prompt": usage.get("prompt_tokens", 0),
-                        "completion": usage.get("completion_tokens", 0),
-                    }
+            tokens = _extract_tokens(outputs)
             await self._trace.end_node(self._current_exec_id, node.id, outputs=outputs, tokens=tokens)
+            await dispatch_hook(self._hooks, "on_node_complete", node.id, self._execution_id, outputs)
+            await dispatch_hook(
+                self._hooks,
+                "on_context_update",
+                dict(self._state._global),
+                {nid: dict(st) for nid, st in self._state._local.items()},
+            )
 
             return outputs
 
         except Exception as e:
             await self._trace.end_node(self._current_exec_id, node.id, error=str(e))
+            await dispatch_hook(self._hooks, "on_node_error", node.id, self._execution_id, str(e))
             await self._handle_node_error(node, e, context)
             return None
 
@@ -843,6 +1156,7 @@ class ExecutionEngine:
 
         elif strategy == ErrorStrategy.SKIP:
             self._node_statuses[node.id] = NodeStatus.SKIPPED
+            self._has_error_skip = True
 
         elif strategy == ErrorStrategy.ABORT:
             # Re-raise to abort execution
@@ -882,7 +1196,8 @@ class ExecutionEngine:
         if self._graph is None:
             return {}
 
-        inputs = {}
+        inputs: dict[str, Any] = {}
+        input_seqs: dict[str, int] = {}
 
         # Find edges pointing to this node
         incoming = self._graph.get_incoming_edges(node.id)
@@ -897,15 +1212,19 @@ class ExecutionEngine:
                             inputs[port_name] = value
                 continue
 
-            # Read from context using namespaced key
-            key = f"nodes.{edge.source}.{edge.sourcePort}"
-            value = self._state.get_global(key) if self._state else None
-
-            if edge.targetPort:
-                inputs[edge.targetPort] = value
+            # Read from context using namespaced key (supports dotted destructuring like 'message.content')
+            if self._state:
+                value, write_seq = self._state.resolve_output_value(edge.source, edge.sourcePort)
             else:
-                # If no target port specified, use source port name as key
-                inputs[edge.sourcePort] = value
+                value, write_seq = None, 0
+
+            target_key = edge.targetPort or edge.sourcePort
+            prev_seq = input_seqs.get(target_key, -1)
+            # When multiple edges (e.g. initial pass + loop back-edge) converge on the same targetPort,
+            # prefer the edge whose source output was written most recently.
+            if write_seq > prev_seq or (write_seq == prev_seq and value is not None):
+                inputs[target_key] = value
+                input_seqs[target_key] = write_seq
 
         # Fill in defaults from port definitions
         for port in node.inputs:
@@ -962,3 +1281,31 @@ class ExecutionEngine:
     def state(self) -> StateManager | None:
         """Get the state manager."""
         return self._state
+
+    @property
+    def trace(self) -> TraceCollector:
+        """Get the execution trace collector."""
+        return self._trace
+
+    @property
+    def source_nodes(self) -> list[Node]:
+        """Get detected source nodes in the loaded graph."""
+        return self._find_source_nodes()
+
+    @property
+    def execution_id(self) -> str:
+        """Get the current or last execution ID."""
+        return self._execution_id
+
+    @property
+    def bundle_path(self) -> Any | None:
+        """Get the active bundle path."""
+        return self._bundle_path
+
+    def set_state(self, state: StateManager) -> None:
+        """Attach an external StateManager (e.g., for multi-turn REPL/event sessions)."""
+        self._state = state
+
+    def reset_state(self) -> None:
+        """Clear the attached StateManager."""
+        self._state = None

@@ -7,6 +7,7 @@ Loads external plugins via subprocess IPC (HTTP, gRPC, or stdio).
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import threading
 from collections.abc import Callable
@@ -55,6 +56,7 @@ class ExternalPluginLoader:
         self._processes: dict[str, subprocess.Popen] = {}
         self._configs: dict[str, ExternalPluginConfig] = {}
         self._lock = threading.Lock()
+        self._stdio_locks: dict[str, asyncio.Lock] = {}
 
     async def discover(self, search_path: Path, callback: Callable[[Any], Any]) -> list[str]:
         """
@@ -168,6 +170,19 @@ class ExternalPluginLoader:
 
             with self._lock:
                 self._processes[plugin_name] = process
+            self._stdio_locks[plugin_name] = asyncio.Lock()
+
+            # Drain stderr on a daemon thread to prevent OS pipe buffer deadlocks
+            if process.stderr is not None:
+
+                def _drain_stderr(stream: Any, pname: str) -> None:
+                    try:
+                        for line in stream:
+                            logger.debug("[%s stderr] %s", pname, line.rstrip())
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_drain_stderr, args=(process.stderr, plugin_name), daemon=True).start()
 
             # Send handshake
             handshake = {
@@ -211,7 +226,10 @@ class ExternalPluginLoader:
             # Health check
             import aiohttp
 
-            async with aiohttp.ClientSession() as session, session.get(f"{config.url}/health", timeout=5) as resp:
+            async with (
+                aiohttp.ClientSession() as session,
+                session.get(f"{config.url}/health", timeout=aiohttp.ClientTimeout(total=5)) as resp,
+            ):
                 if resp.status != 200:
                     logger.error(f"Plugin health check failed: {resp.status}")
                     return {}
@@ -240,41 +258,43 @@ class ExternalPluginLoader:
             return {}
 
     async def _send_stdio_request(self, plugin_name: str, request: dict[str, Any]) -> dict[str, Any] | None:
-        """Send a JSON-RPC request to a stdio plugin."""
+        """Send a JSON-RPC request to a stdio plugin (serialized per process)."""
         process = self._processes.get(plugin_name)
         if not process or process.poll() is not None:
             logger.error(f"Plugin process not running: {plugin_name}")
             return None
 
-        try:
-            # Send request
-            request_json = json.dumps(request) + "\n"
-            if process.stdin is None:
-                logger.error(f"Plugin process stdin is None: {plugin_name}")
+        stdio_lock = self._stdio_locks.setdefault(plugin_name, asyncio.Lock())
+        async with stdio_lock:
+            try:
+                # Send request
+                request_json = json.dumps(request) + "\n"
+                if process.stdin is None:
+                    logger.error(f"Plugin process stdin is None: {plugin_name}")
+                    return None
+                process.stdin.write(request_json)
+                process.stdin.flush()
+
+                # Read response
+                if process.stdout is None:
+                    logger.error(f"Plugin process stdout is None: {plugin_name}")
+                    return None
+                response_line = await asyncio.wait_for(
+                    asyncio.to_thread(process.stdout.readline),
+                    timeout=30.0,
+                )
+
+                if not response_line:
+                    return None
+
+                return json.loads(response_line)
+
+            except TimeoutError:
+                logger.error(f"Timeout waiting for plugin response: {plugin_name}")
                 return None
-            process.stdin.write(request_json)
-            process.stdin.flush()
-
-            # Read response
-            if process.stdout is None:
-                logger.error(f"Plugin process stdout is None: {plugin_name}")
+            except Exception as e:
+                logger.error(f"Failed to send stdio request: {e}")
                 return None
-            response_line = await asyncio.wait_for(
-                asyncio.to_thread(process.stdout.readline),
-                timeout=30.0,
-            )
-
-            if not response_line:
-                return None
-
-            return json.loads(response_line)
-
-        except TimeoutError:
-            logger.error(f"Timeout waiting for plugin response: {plugin_name}")
-            return None
-        except Exception as e:
-            logger.error(f"Failed to send stdio request: {e}")
-            return None
 
     async def call_operator(
         self,
@@ -408,11 +428,21 @@ class ExternalOperatorWrapper:
 
     async def execute(self, inputs: dict[str, Any], context: Any) -> dict[str, Any]:
         """Execute the operator via IPC."""
+        safe_ctx: dict[str, Any] = {}
+        if context is not None:
+            for attr in ("execution_id", "graph_id"):
+                val = getattr(context, attr, None)
+                if isinstance(val, (str, int, float, bool)):
+                    safe_ctx[attr] = val
+            node_cfg = context.get("_node_config") if hasattr(context, "get") else None
+            if isinstance(node_cfg, dict):
+                safe_ctx["config"] = json.loads(json.dumps(node_cfg, default=str))
+
         return await self._loader.call_operator(
             self.plugin_name,
             self.operator_name,
             "execute",
-            {"inputs": inputs, "context": {}},
+            {"inputs": inputs, "context": safe_ctx},
         )
 
     async def validate(self, inputs: dict[str, Any]) -> bool:
@@ -431,7 +461,3 @@ class ExternalOperatorWrapper:
     @property
     def name(self) -> str:
         return f"{self.plugin_name}.{self.operator_name}"
-
-
-# Import for os.environ
-import os

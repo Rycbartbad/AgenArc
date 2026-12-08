@@ -8,6 +8,9 @@ providers:
     base_url: https://api.deepseek.com
     default_model: deepseek-chat
     temperature: 0.7
+    # max_tokens: 4096
+    # thinking: auto          # auto | on | off
+    # thinking_effort: medium # minimal | low | medium | high | xhigh
 
   openrouter:
     api_key: ""                    # AGENARC_OPENROUTER_API_KEY

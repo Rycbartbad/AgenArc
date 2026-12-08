@@ -79,6 +79,36 @@ def _install_bundle_plugins(bundle_path: Path, verbose: bool = False) -> None:
 
 # Cache for extracted .agrc bundles: bundle_path -> extraction_dir
 _agrc_cache: dict[Path, Path] = {}
+_agrc_temp_roots: list[Path] = []
+
+
+def _cleanup_agrc_temps() -> None:
+    """Clean up temporary extraction directories on process exit."""
+    import shutil
+
+    for d in _agrc_temp_roots:
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+    _agrc_temp_roots.clear()
+    _agrc_cache.clear()
+
+
+import atexit  # noqa: E402
+
+atexit.register(_cleanup_agrc_temps)
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Safely extract a ZIP archive, blocking Zip Slip path traversal."""
+    import zipfile
+
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_path = (dest_dir / info.filename).resolve()
+            if not member_path.is_relative_to(dest_resolved):
+                raise LoaderError(f"Zip Slip path traversal detected: {info.filename}")
+        zf.extractall(dest_dir)
 
 
 def _extract_agrc(agrc_path: Path, verbose: bool = False) -> Path:
@@ -96,7 +126,6 @@ def _extract_agrc(agrc_path: Path, verbose: bool = False) -> Path:
         Path to extracted bundle directory (path containing flow.json)
     """
     import tempfile
-    import zipfile
 
     if agrc_path in _agrc_cache:
         return _agrc_cache[agrc_path]
@@ -105,9 +134,9 @@ def _extract_agrc(agrc_path: Path, verbose: bool = False) -> Path:
         print(f"Extracting {agrc_path}...")
 
     extract_dir = Path(tempfile.mkdtemp(prefix="agenarc_"))
+    _agrc_temp_roots.append(extract_dir)
 
-    with zipfile.ZipFile(agrc_path, "r") as zf:
-        zf.extractall(extract_dir)
+    safe_extract_zip(agrc_path, extract_dir)
 
     # Find the directory containing flow.json
     # Handle case where zip contains a subdirectory (e.g., my_agent/flow.json)

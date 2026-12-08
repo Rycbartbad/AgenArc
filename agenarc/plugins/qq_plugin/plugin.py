@@ -167,7 +167,8 @@ class QQ_Event_Plugin:
                     async for raw_message in ws:
                         if stop_event.is_set():
                             break
-                        await self._handle_message(raw_message)
+                        msg_str = raw_message.decode("utf-8") if isinstance(raw_message, bytes) else raw_message
+                        await self._handle_message(msg_str)
 
             except ImportError:
                 stop_event.set()

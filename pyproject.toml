@@ -1,6 +1,6 @@
 [project]
 name = "agenarc"
-version = "0.7.1"
+version = "0.8.0"
 description = "Directed-graph Agent Orchestration Engine"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -45,12 +45,6 @@ dev = [
     "mypy>=1.8",
     "pyinstaller>=6.0",
 ]
-euchea = [
-    "keyboard>=0.13",
-    "markitdown>=0.1",
-    "pdfplumber>=0.10",
-    "PyMuPDF>=1.23",
-]
 
 [project.scripts]
 agenarc = "agenarc.cli.__main__:main"
@@ -67,7 +61,11 @@ build-backend = "setuptools.build_meta"
 include = ["agenarc*"]
 
 [tool.setuptools.package-data]
-agenarc = ["visualization/static/*", "prompts/*"]
+agenarc = [
+    "visualization/static/*",
+    "visualization/static/js/*",
+    "plugins/*/agenarc.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -88,13 +86,7 @@ ignore = ["N801", "N805", "N806", "N815", "N817"]
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
 "agenarc/cli/commands/__init__.py" = ["E402"]
-"agenarc/engine/executor.py" = ["E402"]
 "agenarc/operators/builtin.py" = ["E402"]
-"agenarc/visualization/server.py" = ["E402"]
-"agenarc/plugins/hot_loader.py" = ["E402"]
-"agenarc/plugins/qq_reply_plugin/plugin.py" = ["E402"]
-"agenarc/protocol/loader.py" = ["E402"]
-"agenarc/plugins/loaders/external.py" = ["E402"]
 "agenarc/operators/operator.py" = ["B027"]
 "agenarc/plugins/event_plugin.py" = ["B027"]
 "tests/unit/test_hot_loader.py" = ["F811"]
@@ -108,6 +100,6 @@ strict = false
 ignore_missing_imports = true
 warn_unused_configs = true
 warn_redundant_casts = true
-check_untyped_defs = false
+check_untyped_defs = true
 no_implicit_optional = false
 disallow_untyped_defs = false

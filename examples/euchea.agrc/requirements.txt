@@ -1,0 +1,5 @@
+# Dependencies required only by the euchea example agent
+keyboard>=0.13
+markitdown>=0.1
+pdfplumber>=0.10
+PyMuPDF>=1.23

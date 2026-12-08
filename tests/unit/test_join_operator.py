@@ -317,3 +317,36 @@ class TestJoinOperatorContextBased:
         result = await op.execute({}, ctx)
 
         assert result["output"] == [1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_join_destructuring_dotted_source_ports(self):
+        """Join resolves dotted destructured ports (meta.user_id, message.content, etc.)."""
+        op = JoinOperator()
+        ctx = create_context()
+        ctx._state.store_output(
+            "trigger",
+            {"payload": "hi", "meta": {"user_id": 999, "group_id": 0, "message_type": "private"}},
+        )
+        ctx._state.store_output(
+            "llm",
+            {"message": {"role": "assistant", "content": "reply text"}},
+        )
+        ctx.set(
+            "_incoming_edges",
+            [
+                {"source": "trigger", "sourcePort": "meta.user_id"},
+                {"source": "trigger", "sourcePort": "meta.group_id"},
+                {"source": "llm", "sourcePort": "message.content"},
+                {"source": "llm", "sourcePort": "message.has_tool_calls"},
+            ],
+        )
+        ctx.set("_join_strategy", "merge")
+        ctx.set("_node_id", "join_1")
+
+        result = await op.execute({}, ctx)
+        assert result["output"] == {
+            "trigger.meta.user_id": 999,
+            "trigger.meta.group_id": 0,
+            "llm.message.content": "reply text",
+            "llm.message.has_tool_calls": False,
+        }

@@ -164,19 +164,43 @@ class TestAssetWriterOperator:
 
     @pytest.mark.asyncio
     async def test_write_delete_operation(self, tmp_path):
-        """Test delete operation returns not implemented."""
+        """Test delete operation deletes existing files and reports missing ones."""
         bundle = tmp_path / "test.agrc"
         bundle.mkdir()
         scripts_dir = bundle / "scripts"
         scripts_dir.mkdir()
+        target = scripts_dir / "file.py"
+        target.write_text("print('bye')", encoding="utf-8")
 
         op = Asset_Writer_Operator()
         ctx = create_context(bundle)
 
         result = await op.execute({"path": "agrc://scripts/file.py", "operation": "delete"}, ctx)
+        assert result["success"] is True
+        assert not target.exists()
 
+        missing_result = await op.execute({"path": "agrc://scripts/file.py", "operation": "delete"}, ctx)
+        assert missing_result["success"] is False
+        assert "not found" in missing_result["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_node_config_cannot_escalate_vfs_permissions(self, tmp_path):
+        """Node config permissions must not override engine-enforced _vfs_permissions."""
+        bundle = tmp_path / "test.agrc"
+        bundle.mkdir()
+        scripts_dir = bundle / "scripts"
+        scripts_dir.mkdir()
+        (scripts_dir / "secret.py").write_text("secret", encoding="utf-8")
+
+        op = Asset_Reader_Operator()
+        ctx = create_context(bundle)
+        ctx.set("_vfs_permissions", {"prompts": "r--", "scripts": "---"})
+        ctx.set("_node_config", {"permissions": {"scripts": "rwx"}})
+
+        result = await op.execute({"path": "agrc://scripts/secret.py"}, ctx)
         assert result["success"] is False
-        assert "not implemented" in result["error"].lower()
+        err_text = result["metadata"]["error"].lower()
+        assert "permission" in err_text or "not allowed" in err_text
 
     @pytest.mark.asyncio
     async def test_write_file_already_exists(self, tmp_path):

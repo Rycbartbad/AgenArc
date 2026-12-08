@@ -40,7 +40,7 @@
       "label": "解析响应+保存文件",
       "config": {
         "script_trust_level": "developer",
-        "script": "from pathlib import Path; p = Path(context.get('_bundle_path')) / 'scripts/processor.py'; code = p.read_text(encoding='utf-8'); exec(code); resp = _inputs.get('response', ''); print('[euchea] AI响应预览:', resp[:500] if resp else '(空)'); saved = parse_response_and_save(resp); _result = {'success': True, 'saved_count': len(saved), 'files': saved}"
+        "script": "from pathlib import Path; p = Path(context.get('_bundle_path')) / 'scripts/processor.py'; code = p.read_text(encoding='utf-8'); exec(code); resp = _inputs.get('content', ''); print('[euchea] AI响应预览:', resp[:500] if resp else '(空)'); saved = parse_response_and_save(resp); _result = {'success': True, 'saved_count': len(saved), 'files': saved}"
       }
     },
     {
@@ -66,8 +66,9 @@
     },
     {
       "source": "llm_task",
-      "sourcePort": "response",
-      "target": "saver"
+      "sourcePort": "message.content",
+      "target": "saver",
+      "targetPort": "content"
     },
     {
       "source": "saver",

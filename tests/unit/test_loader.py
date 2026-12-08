@@ -402,3 +402,65 @@ class TestParseCondition:
         condition = loader._parse_condition(data)
 
         assert condition.not_condition is not None
+
+    @pytest.mark.parametrize(
+        "op_str",
+        ["startsWith", "endsWith", "notIn", "notExists", "matchRegex", "notMatchRegex"],
+    )
+    def test_parse_condition_camelcase_operators(self, op_str):
+        """All camelCase ConditionOperators must parse instead of returning None."""
+        loader = ProtocolLoader()
+        cond = loader._parse_condition({"ref": "input", "operator": op_str, "value": "x", "output": "ok"})
+        assert cond.operator is not None
+        assert cond.operator.value == op_str
+
+
+class TestP0LoaderFixes:
+    """Tests for Evolution node types, errorNode, and non-mutating load_dict."""
+
+    def test_load_evolution_node_types_and_error_node(self):
+        """ProtocolLoader accepts Asset_Reader/Asset_Writer/Runtime_Reload and preserves errorNode."""
+        raw = {
+            "version": "1.0.0",
+            "errorNode": "err_1",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {"id": "r", "type": "Asset_Reader", "label": "Read"},
+                {"id": "w", "type": "Asset_Writer", "label": "Write"},
+                {"id": "rl", "type": "Runtime_Reload", "label": "Reload"},
+                {"id": "err_1", "type": "Log", "label": "Err"},
+            ],
+            "edges": [],
+        }
+        loader = ProtocolLoader(validate=True)
+        graph = loader.load_dict(raw)
+        assert graph.errorNode == "err_1"
+        assert [n.type.value for n in graph.nodes] == [
+            "Trigger",
+            "Asset_Reader",
+            "Asset_Writer",
+            "Runtime_Reload",
+            "Log",
+        ]
+
+    def test_load_dict_does_not_mutate_input(self):
+        """Calling load_dict twice with the same Router dict must not fail on mutated Condition objects."""
+        raw = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {
+                    "id": "r",
+                    "type": "Router",
+                    "label": "Route",
+                    "config": {"conditions": [{"ref": "input", "operator": "eq", "value": "a", "output": "out_a"}]},
+                },
+            ],
+            "edges": [{"source": "t", "target": "r"}],
+        }
+        loader = ProtocolLoader(validate=False)
+        g1 = loader.load_dict(raw)
+        g2 = loader.load_dict(raw)
+        assert isinstance(raw["nodes"][1]["config"]["conditions"][0], dict)
+        assert g1.nodes[1].config.data["conditions"][0].output == "out_a"
+        assert g2.nodes[1].config.data["conditions"][0].output == "out_a"

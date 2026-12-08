@@ -1,5 +1,7 @@
 # AgenArc
 
+**English** | [简体中文](README.zh-CN.md)
+
 <div align="center">
 
 **Directed-Graph Agent Orchestration Engine**
@@ -7,8 +9,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/agenarc?color=blue)](https://pypi.org/project/agenarc/)
 [![Python](https://img.shields.io/pypi/pyversions/agenarc)](https://pypi.org/project/agenarc/)
 [![License](https://img.shields.io/github/license/Rycbartbad/AgenArc)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-742%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
-[![Coverage](https://img.shields.io/badge/coverage-62%25-yellow)](https://github.com/Rycbartbad/AgenArc)
+[![Tests](https://img.shields.io/badge/tests-785%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
 
 </div>
 
@@ -29,23 +30,33 @@
 ## Architecture
 
 ```
- ┌──────────────────────────────────────────────────────────┐
- │                      AgenArc v0.7                        │
- ├──────────────────────────────────────────────────────────┤
- │                                                           │
- │  ┌──────────┐    ┌──────────┐    ┌──────────────────┐    │
- │  │ Protocol │───▶│  Engine  │───▶│  Visualization   │    │
- │  │   (DSL)  │    │ (Runtime)│    │   (Web IDE)      │    │
- │  └──────────┘    └──────────┘    └──────────────────┘    │
- │        │               │                  │               │
- │  ┌─────▼─────┐  ┌──────▼──────┐  ┌───────▼────────┐     │
- │  │JSON Schema│  │  Scheduler  │  │  Graph Editor   │     │
- │  │+ Templates│  │  + Router   │  │  + Live Preview │     │
- │  │+ Conditions│ │  + Join     │  │  + Context Panel│     │
- │  └───────────┘  │  + Checkpoint│ │  + Status LEDs  │     │
- │                 │  + Plugins   │  └────────────────┘     │
- │                 └─────────────┘                          │
- └──────────────────────────────────────────────────────────┘
+╔══════════════════════════════════════════════════════════════════════════════════╗
+║                AgenArc v0.7  ·  Layered Agent Graph Architecture                 ║
+╠══════════════════════════════════════════════════════════════════════════════════╣
+║                                                                                  ║
+║  ┌──────────────────┐  ┌──────────────────────────┐  ┌────────────────────────┐  ║
+║  │       CLI        │  │        Python SDK        │  │       Web Studio       │  ║
+║  │ agrc run / info  │  │     AgentRuntime API     │  │  Graph · Trace · VFS   │  ║
+║  └────────┬─────────┘  └────────────┬─────────────┘  └───────────┬────────────┘  ║
+║           │                         │                            │               ║
+║           ▼                         ▼                            ▼               ║
+║  ┌────────────────────────────────────────────────────────────────────────────┐  ║
+║  │                           ExecutionEngine Kernel                           │  ║
+║  ├──────────────────────────┬────────────────────────┬────────────────────────┤  ║
+║  │  Scheduler (Sync/Async)  │     Router & Loops     │      Fan-in Join       │  ║
+║  ├──────────────────────────┼────────────────────────┼────────────────────────┤  ║
+║  │    State & Checkpoint    │     ExecutionHook      │     Trace & Events     │  ║
+║  └──────────────────────────┴────────────────────────┴────────────────────────┘  ║
+║          │                   │                   │                   │           ║
+║          ▼                   ▼                   ▼                   ▼           ║
+║  ┌────────────────┐  ┌────────────────┐  ┌────────────────┐  ┌────────────────┐  ║
+║  │    Protocol    │  │   Operators    │  │  VFS Sandbox   │  │ Plugin Runtime │  ║
+║  │   DSL Schema   │  │  LLM · Script  │  │  agrc:// URI   │  │  ToolRegistry  │  ║
+║  │   Templates    │  │  Tool · HTTP   │  │   rwx Quota    │  │   OpRegistry   │  ║
+║  │   Conditions   │  │    SubGraph    │  │   Isolation    │  │  Entry Points  │  ║
+║  └────────────────┘  └────────────────┘  └────────────────┘  └────────────────┘  ║
+║                                                                                  ║
+╚══════════════════════════════════════════════════════════════════════════════════╝
 ```
 
 ---
@@ -69,14 +80,14 @@
 | Node | Description | Input → Output |
 |------|-------------|---------------|
 | SubGraph | Embed and execute a nested `.agrc` bundle as a sub-graph with isolated context | auto-resolved from child bundle: trigger outputs → inputs, terminal node outputs → outputs |
-| `Trigger` | Entry point | `payload` → graph |
-| `Trigger` | Entry point | `payload` → graph |
-| `LLM_Task` | LLM inference (streaming + fallback) | `messages` → `response`, `usage`, `error` |
+| `Trigger` | Entry point normalizing input & metadata | — → `payload`, `meta` (destructurable: `meta.source`, `meta.user_id`, etc.) |
+| `LLM_Task` | LLM inference (streaming, tool calling, thinking control) | `messages`, `tools` → `message`, `response`, `error` (destructurable: `message.content`, `.reasoning`, `.tool_calls`, `.has_tool_calls`) |
+| `Tool_Executor` | Execute tool calls via plugins, builtins, or scripts | `tool_calls` → `tool_messages`, `results`, `success`, `error` |
 | `Router` | Conditional branching (all matches execute in parallel) | `input` → dynamic output ports |
 | `Join` | Synchronize parallel branches (merge / concat / first) | dynamic → `output` |
 | `Memory_I/O` | Persistent key-value storage (transactional + checkpoint) | `key`, `value` → `value`, `success` |
 | `Script_Node` | Inline Python with AST safety (3 trust levels) | arbitrary → `result` |
-| `Prompt_Builder` | Multi-turn conversation history management | `user` / `assistant` → `messages` |
+| `Prompt_Builder` | Multi-turn conversation & tool history management | `user`, `assistant`, `tool_results` → `messages` |
 | `Log` | Log and pass-through | `message` → `message` |
 | `Context_Set` | Set global context values | `key`, `value` → `success` |
 | `Context_Get` | Read global context values | `key` → `value` |
@@ -106,11 +117,25 @@ agenarc serve examples/euchea.agrc
 agenarc visualize examples/my_first_agent.agrc
 ```
 
+### Python SDK
+
+```python
+import asyncio
+from agenarc import AgentRuntime
+
+async def main():
+    async with AgentRuntime.open("examples/my_first_agent.agrc") as rt:
+        result = await rt.run({"payload": "Hello!"})
+        print(result.status, result.final_outputs)
+
+asyncio.run(main())
+```
+
 ### Examples
 
 | Agent | Description |
 |-------|-------------|
-| `my_first_agent.agrc` | Multi-turn chat — Trigger → Prompt_Builder → LLM_Task |
+| `my_first_agent.agrc` | Minimal ReAct agent core — Thought → Action → Observation loop with multi-turn memory |
 | `qq_bot_agent.agrc` | QQ bot with event plugin (`serve` mode) |
 | `euchea.agrc` | PDF → C++ code generation via Alt+A hotkey (`serve` mode) |
 
@@ -177,31 +202,31 @@ An `.agrc` bundle can be embedded as a node in another graph:
 {
   "id": "translator",
   "type": "SubGraph",
-  "label": "翻译 Agent",
+  "label": "Translator Agent",
   "config": { "bundle": "translator.agrc" }
 }
 ```
 
-SubGraph 端口自动从子图 bundle 解析：
-- **输入端口** = 子图 Trigger 节点的输出端口
-- **输出端口** = 子图终端节点（无出边）的输出端口
+SubGraph ports are automatically resolved from the child bundle:
+- **Input ports** = Trigger node output ports of the child bundle
+- **Output ports** = Terminal node (no outgoing data edges) output ports of the child bundle
 
-### Bundle 嵌入
+### Bundle Embedding
 
-引用 `sub/` 目录下的子图会在 `agenarc pack` 时自动嵌入：
+SubGraphs stored under `sub/` are automatically embedded when running `agenarc pack`:
 
-```
+```text
 my_agent.agrc/
-├── flow.json              # 引用 sub/translator.agrc
-├── sub/
-│   └── translator.agrc/   # 运行时打包时自动嵌入
-│       ├── flow.json
-│       └── prompts/
+├── flow.json              # References translator.agrc
+└── sub/
+    └── translator.agrc/   # Auto-embedded during pack
+        ├── flow.json
+        └── prompts/
 ```
 
-### 上下文隔离
+### Context Isolation
 
-子图拥有独立的 `StateManager`，不污染父图上下文。父图可以通过 config.inputs 注入值，通过边连接子图的输出端口获取结果。
+Each SubGraph runs with an isolated `StateManager` so it never pollutes the parent graph context. Parent graphs pass values via edges or `config.inputs` and consume outputs via downstream edges.
 
 ---
 
@@ -272,10 +297,12 @@ mypy agenarc/
 
 | Document | Description |
 |----------|-------------|
+| [Documentation Index (EN)](docs/en/README.md) | English documentation hub |
+| [Agent Development Guide (EN)](docs/en/agents.md) | Creating `.agrc` agents, DSL, VFS, and SDK |
+| [Plugin System Guide (EN)](docs/en/plugins.md) | Python / C++ / External plugin development |
+| [中文文档索引 (ZH)](docs/zh/README.md) | 简体中文文档导航（含 [Agent 开发指南](docs/zh/agents.md) 与 [插件指南](docs/zh/plugins.md)） |
 | [CHANGELOG.md](CHANGELOG.md) | Release history and change log |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, PR process, commit style |
-| [docs/agents.md](docs/agents.md) | User-facing agent creation guide (Chinese) |
-| [docs/plugins/README.md](docs/plugins/README.md) | Plugin development guide |
 
 ---
 

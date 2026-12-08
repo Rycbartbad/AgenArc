@@ -2,7 +2,7 @@
   "name": "my_agent",
   "version": "1.0.0",
   "entry": "flow.json",
-  "description": "我的第一个 Agent",
+  "description": "Agent 最小核心实现：ReAct (Thought -> Action -> Observation) 循环框架",
   "permissions": {
     "autonomy_level": "level_0"
   },

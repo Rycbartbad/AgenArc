@@ -5,13 +5,11 @@ Loads and parses AgenArc protocol JSON files into Graph objects.
 Supports both standalone flow.json and .agrc bundle format.
 """
 
+import copy
 import json
 import logging
 from pathlib import Path
 from typing import Any
-
-logger = logging.getLogger(__name__)
-_jsonschema_available = None  # None = not checked, True/False = result
 
 from agenarc.protocol.schema import (
     AGENARC_SCHEMA,
@@ -28,6 +26,9 @@ from agenarc.protocol.schema import (
     Port,
     TriggerSource,
 )
+
+logger = logging.getLogger(__name__)
+_jsonschema_available = None  # None = not checked, True/False = result
 
 
 class LoaderError(Exception):
@@ -57,7 +58,7 @@ class ProtocolLoader:
         self._error_strategies = {s.value: s for s in ErrorStrategy}
         self._trigger_sources = {s.value: s for s in TriggerSource}
         self._memory_modes = {m.value: m for m in MemoryMode}
-        self._condition_operators = {o.value: o for o in ConditionOperator}
+        self._condition_operators = {o.value.lower(): o for o in ConditionOperator}
         # Path of the bundle currently being loaded for SubGraph port resolution
         self._parent_path: Path | None = None
         # Stack of bundle paths being resolved for recursive reference detection
@@ -186,6 +187,7 @@ class ProtocolLoader:
 
         return Graph(
             version=data.get("version", "1.0.0"),
+            errorNode=data.get("errorNode", ""),
             nodes=nodes,
             edges=edges,
         )
@@ -211,7 +213,7 @@ class ProtocolLoader:
         exist_ids = {n.id for n in nodes}
 
         for node in nodes:
-            config = node.metadata.get("config", {})
+            config = node.config.data or node.metadata.get("config", {})
             output_to_context = config.get("output_to_context", {})
 
             if not output_to_context:
@@ -261,6 +263,7 @@ class ProtocolLoader:
                     type=NodeType.CONTEXT_SET,
                     label=f"Set {ctx_key}",
                     config=NodeConfig(data={"_context_key": ctx_key}),
+                    metadata={"config": {"_context_key": ctx_key}},
                 )
 
                 # Create edge from original node's output to context node's value input
@@ -293,7 +296,8 @@ class ProtocolLoader:
         inputs = [self._parse_port(p) for p in data.get("inputs", [])]
         outputs = [self._parse_port(p) for p in data.get("outputs", [])]
 
-        config = NodeConfig(data=data.get("config", {}))
+        config_data = copy.deepcopy(data.get("config", {}))
+        config = NodeConfig(data=config_data)
 
         # Auto-resolve ports from SubGraph node
         if node_type == NodeType.SUBGRAPH and "bundle" in config.data:
@@ -485,12 +489,8 @@ class ProtocolLoader:
                         )
                     )
 
-        # Find terminal nodes (no outgoing edges at all) → SubGraph output ports
-        terminal_nodes: list[Node] = []
-        for node in child_graph.nodes:
-            outgoing = child_graph.get_outgoing_edges(node.id)
-            if not outgoing:
-                terminal_nodes.append(node)
+        # Find terminal nodes (no outgoing data edges) → SubGraph output ports
+        terminal_nodes = child_graph.get_terminal_nodes()
 
         # Count port name occurrences for collision detection
         port_name_counts: dict[str, int] = {}

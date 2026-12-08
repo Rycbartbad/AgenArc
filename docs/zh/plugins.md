@@ -1,3 +1,5 @@
+**简体中文** | [English](../en/plugins.md)
+
 # AgenArc 插件系统
 
 扩展 AgenArc 功能的自定义算子系统。

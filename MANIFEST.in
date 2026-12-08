@@ -1,10 +1,10 @@
 include README.md
+include README.zh-CN.md
 include CHANGELOG.md
 include AGENTS.md
 include CONTRIBUTING.md
 include LICENSE
 recursive-include agenarc/visualization/static *
-recursive-include agenarc/prompts *
 recursive-include examples *
 graft docs
 graft tests

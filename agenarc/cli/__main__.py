@@ -15,10 +15,14 @@ import argparse
 import sys
 from pathlib import Path
 
-from agenarc import __version__
+_repo_root = Path(__file__).resolve().parents[2]
+if (_repo_root / "agenarc" / "__init__.py").is_file() and str(_repo_root) not in sys.path:
+    sys.path.insert(0, str(_repo_root))
+
+from agenarc import __version__  # noqa: E402
 
 # Import all command functions and helpers from the commands package
-from agenarc.cli.commands import (  # noqa: F401
+from agenarc.cli.commands import (  # noqa: E402, F401
     InteractiveREPL,
     _extract_agrc,
     _install_bundle_plugins,

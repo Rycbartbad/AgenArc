@@ -9,6 +9,20 @@ from collections import deque
 from agenarc.protocol.schema import Graph, Node
 
 
+def _is_valid_output_port_ref(port_map: dict[str, str], source_port: str) -> bool:
+    """Return True if source_port exists directly or destructures an object/any/array port."""
+    if source_port in port_map:
+        return True
+    if "." not in source_port:
+        return False
+    parts = source_port.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        root_port = ".".join(parts[:i])
+        if root_port in port_map:
+            return port_map[root_port] in ("object", "any", "array", "dict", "json", "")
+    return False
+
+
 class CycleError(Exception):
     """Raised when a cycle is detected in the graph."""
 
@@ -109,23 +123,32 @@ class GraphTraversal:
         dfs(start_node_id)
         return order
 
-    def get_ready_nodes(self, executed: set[str], pending: set[str]) -> list[str]:
+    def get_ready_nodes(
+        self,
+        executed: set[str],
+        pending: set[str],
+        ignored_edges: set[tuple[str, str]] | None = None,
+        skipped: set[str] | None = None,
+    ) -> list[str]:
         """
         Get nodes that are ready to execute.
 
         A node is ready if:
         1. It's pending (not yet executed)
-        2. All its predecessors have been executed
+        2. All its non-back-edge predecessors have been executed (or skipped for Join/merge)
         3. OR it's a source node (no incoming edges) - always ready first
 
         Args:
             executed: Set of executed node IDs
             pending: Set of pending node IDs
+            ignored_edges: Optional set of (source, target) back-edges to ignore for initial scheduling
+            skipped: Optional set of skipped node IDs
 
         Returns:
             List of node IDs that can now execute
         """
         ready = []
+        done_set = executed | (skipped or set())
 
         # Find source nodes (nodes with no incoming edges) - they should be ready first
         source_nodes = self._find_source_nodes()
@@ -137,12 +160,45 @@ class GraphTraversal:
                 ready.append(node_id)
                 continue
 
-            # Check if all predecessors are executed
+            # Check non-back-edge predecessors
             predecessors = self._reverse_adjacency.get(node_id, [])
-            if all(pred in executed for pred in predecessors):
+            if ignored_edges:
+                predecessors = [p for p in predecessors if (p, node_id) not in ignored_edges]
+            if all(pred in done_set for pred in predecessors):
                 ready.append(node_id)
 
         return ready
+
+    def find_back_edges(self) -> set[tuple[str, str]]:
+        """
+        Identify DFS back-edges (loop return edges) in the graph.
+
+        Starting DFS from source nodes (then any unvisited nodes) ensures
+        edges pointing back to active ancestors on the DFS stack are classified
+        as loop back-edges rather than forward dependencies.
+        """
+        back_edges: set[tuple[str, str]] = set()
+        visited: set[str] = set()
+        on_stack: set[str] = set()
+
+        def dfs(node_id: str) -> None:
+            visited.add(node_id)
+            on_stack.add(node_id)
+            for neighbor in self._adjacency.get(node_id, []):
+                if neighbor in on_stack:
+                    back_edges.add((node_id, neighbor))
+                elif neighbor not in visited:
+                    dfs(neighbor)
+            on_stack.remove(node_id)
+
+        for src in self._find_source_nodes():
+            if src.id not in visited:
+                dfs(src.id)
+        for node in self.graph.nodes:
+            if node.id not in visited:
+                dfs(node.id)
+
+        return back_edges
 
     def _find_source_nodes(self) -> list["Node"]:
         """Find all source nodes (nodes with no incoming data edges)."""
@@ -317,10 +373,11 @@ class GraphTraversal:
             if not tgt_node:
                 errors.append(f"Edge references non-existent target node '{edge.target}'")
 
-            # Port existence validation
+            # Port existence validation (supports dotted destructuring on object/any/array ports)
             if src_node and edge.sourcePort:
-                valid_ports = [p.name for p in src_node.outputs]
-                if valid_ports and edge.sourcePort not in valid_ports:
+                port_map = {p.name: (p.type or "any").lower() for p in src_node.outputs}
+                if port_map and not _is_valid_output_port_ref(port_map, edge.sourcePort):
+                    valid_ports = list(port_map)
                     errors.append(
                         f"Edge from '{edge.source}' uses sourcePort '{edge.sourcePort}' "
                         f"but node has outputs: {valid_ports}"
@@ -336,11 +393,17 @@ class GraphTraversal:
             # Router condition-output matching
             if src_node and src_node.type.name == "ROUTER" and edge.sourcePort:
                 conditions = src_node.config.get("conditions", []) if hasattr(src_node.config, "get") else []
-                cond_outputs = [c.get("output") for c in conditions if isinstance(c, dict)]
-                if cond_outputs and edge.sourcePort not in cond_outputs:
+                cond_outputs = [
+                    c.output if hasattr(c, "output") else c.get("output")
+                    for c in conditions
+                    if hasattr(c, "output") or isinstance(c, dict)
+                ]
+                default_out = src_node.config.get("default", "") if hasattr(src_node.config, "get") else ""
+                allowed_outputs = [o for o in cond_outputs if o] + ([default_out] if default_out else [])
+                if allowed_outputs and edge.sourcePort not in allowed_outputs:
                     errors.append(
                         f"Router '{edge.source}' edge uses sourcePort '{edge.sourcePort}' "
-                        f"but conditions define outputs: {cond_outputs}"
+                        f"but conditions define outputs: {allowed_outputs}"
                     )
 
         # Check for disconnected nodes: nodes that are not source, not reachable,

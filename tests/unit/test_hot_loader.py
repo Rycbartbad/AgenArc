@@ -647,6 +647,34 @@ class TestHotPluginLoaderScheduleReload:
         # The reload should be scheduled
         assert loader._running is True
 
+    @pytest.mark.asyncio
+    async def test_schedule_reload_ignores_non_plugin_files_without_warnings(self, tmp_path, caplog):
+        """Files outside plugin directories (e.g. core plugins/*.py) must not log false-positive warnings."""
+        import logging
+
+        plugin_a = tmp_path / "qq_plugin"
+        plugin_b = tmp_path / "qq_reply_plugin"
+        plugin_a.mkdir()
+        plugin_b.mkdir()
+        core_file = tmp_path / "event_plugin.py"
+        core_file.write_text("# core", encoding="utf-8")
+        plugin_a_file = plugin_a / "plugin.py"
+        plugin_a_file.write_text("# plugin a", encoding="utf-8")
+
+        loader = HotPluginLoader(HotReloadConfig(debounce_ms=1))
+        loader._running = True
+        loader._plugins = {
+            "qq": PluginInfo("qq", "1.0", plugin_a / "agenarc.json", "python"),
+            "qq_reply": PluginInfo("qq_reply", "1.0", plugin_b / "agenarc.json", "python"),
+        }
+        loader._reload_plugin = AsyncMock(return_value=True)
+
+        with caplog.at_level(logging.WARNING, logger="agenarc.plugins.hot_loader"):
+            await loader._schedule_reload({core_file, plugin_a_file})
+
+        assert not any("not relative to plugin" in rec.message for rec in caplog.records)
+        loader._reload_plugin.assert_awaited_once_with("qq")
+
 
 class TestHotPluginLoaderOnPluginDiscovered:
     """Tests for _on_plugin_discovered method."""
@@ -704,3 +732,63 @@ class TestHotPluginLoaderLoadPlugin:
         result = await loader._load_plugin(plugin_info)
 
         assert result is False
+
+
+class TestP1PluginLifecycleFixes:
+    """Tests for atomic reload rollback, shutdown unloading, and session isolation."""
+
+    @pytest.mark.asyncio
+    async def test_atomic_reload_preserves_old_operators_on_failure(self):
+        loader = HotPluginLoader()
+        loader._running = True
+        info = PluginInfo(name="plug", version="1.0.0", path=Path("/tmp/plug/agenarc.json"), loader_type="python")
+        loader._plugins["plug"] = info
+        old_op = MagicMock()
+        loader._operators["plug.op"] = old_op
+        loader._python_loader = MagicMock()
+        loader._python_loader.load = AsyncMock(side_effect=RuntimeError("syntax error"))
+        loader._python_loader.unload = MagicMock()
+
+        ok = await loader._reload_plugin("plug")
+        assert ok is False
+        assert loader._operators["plug.op"] is old_op
+        loader._python_loader.unload.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_calls_loader_unload(self):
+        loader = HotPluginLoader()
+        loader._running = True
+        loader._plugins["ext"] = PluginInfo(
+            name="ext", version="1.0.0", path=Path("/tmp/ext/agenarc.json"), loader_type="external"
+        )
+        loader._external_loader = MagicMock()
+        loader._external_loader.unload = MagicMock()
+
+        await loader.shutdown()
+        loader._external_loader.unload.assert_called_once_with("ext")
+
+    @pytest.mark.asyncio
+    async def test_trigger_callback_isolates_user_sessions(self):
+        from agenarc.plugins.event_plugin import TriggerCallback
+
+        observed_states = []
+        engine = MagicMock()
+        engine.enable_checkpoint = False
+        engine.graph = None
+        engine._execution_id = "e1"
+        engine.set_state = lambda s: setattr(engine, "_state", s)
+
+        async def fake_exec(event_data, mode=None):
+            observed_states.append((event_data["user_id"], id(engine._state)))
+            return MagicMock()
+
+        engine.execute = AsyncMock(side_effect=fake_exec)
+        cb = TriggerCallback(engine)
+        cb.start()
+
+        await cb({"source": "qq", "user_id": "u1", "message": "hi"})
+        await cb({"source": "qq", "user_id": "u2", "message": "hi"})
+        await cb({"source": "qq", "user_id": "u1", "message": "again"})
+
+        assert observed_states[0][1] == observed_states[2][1]
+        assert observed_states[0][1] != observed_states[1][1]

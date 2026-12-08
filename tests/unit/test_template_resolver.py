@@ -302,3 +302,24 @@ class TestRecursiveTemplateResolution:
         # template -> "Hi {{user_name}}!" -> "Hi Alice!"
         result = resolve_template("{{template}}", lambda k: context.get(k))
         assert result == "Hi Alice!"
+
+    def test_flat_siblings_exceeding_max_depth_all_resolve(self):
+        """More than 10 flat sibling placeholders must all resolve without exhausting max_depth."""
+        ctx = {f"k{i}": f"v{i}" for i in range(15)}
+        tpl = " ".join(f"{{{{k{i}}}}}" for i in range(15))
+        expected = " ".join(f"v{i}" for i in range(15))
+        assert resolve_template(tpl, lambda k: ctx.get(k), max_depth=3) == expected
+
+    def test_recursive_false_prevents_template_injection(self):
+        """When recursive=False, user-controlled {{other}} strings are not re-evaluated."""
+        ctx = {"user_input": "{{secret}}", "secret": "TOP_SECRET"}
+        res = resolve_template("Echo: {{user_input}}", lambda k: ctx.get(k), recursive=False)
+        assert res == "Echo: {{secret}}"
+
+    def test_nested_if_control_flow_blocks(self):
+        """Stack-based control flow parser supports nested {% if %} blocks."""
+        from agenarc.engine.template_resolver import resolve_control_flow
+
+        tpl = "{% if a %}A1{% if b %}B1{% else %}B0{% endif %}A2{% else %}A0{% endif %}"
+        assert resolve_control_flow(tpl, lambda k: {"a": True, "b": False}.get(k)) == "A1B0A2"
+        assert resolve_control_flow(tpl, lambda k: {"a": False, "b": True}.get(k)) == "A0"

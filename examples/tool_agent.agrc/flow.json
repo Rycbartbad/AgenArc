@@ -1,0 +1,183 @@
+{
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "trigger_1",
+      "type": "Trigger",
+      "label": "启动"
+    },
+    {
+      "id": "pb_user",
+      "type": "Prompt_Builder",
+      "label": "用户输入",
+      "config": {
+        "history": "chat_history"
+      }
+    },
+    {
+      "id": "llm_1",
+      "type": "LLM_Task",
+      "label": "LLM 推理 (Tool + Thinking)",
+      "config": {
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "temperature": 0.3,
+        "thinking": "auto",
+        "thinking_effort": "medium",
+        "system_prompt": "你是一个可以使用计算工具的助手。需要精确计算时请调用 calculate 工具。",
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "calculate",
+              "description": "Perform arithmetic (add, sub, mul, div) on two numbers",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "a": { "type": "number", "description": "First operand" },
+                  "b": { "type": "number", "description": "Second operand" },
+                  "op": {
+                    "type": "string",
+                    "enum": ["add", "sub", "mul", "div"],
+                    "description": "Arithmetic operation"
+                  }
+                },
+                "required": ["a", "b", "op"]
+              }
+            }
+          }
+        ],
+        "tool_choice": "auto"
+      }
+    },
+    {
+      "id": "router_tool",
+      "type": "Router",
+      "label": "Tool Call 路由",
+      "config": {
+        "max_iterations": 10,
+        "conditions": [
+          {
+            "ref": "input",
+            "operator": "eq",
+            "value": true,
+            "output": "tool_call"
+          }
+        ],
+        "default": "final"
+      }
+    },
+    {
+      "id": "tool_exec",
+      "type": "Tool_Executor",
+      "label": "执行工具调用",
+      "config": {
+        "parallel": true,
+        "tools": {
+          "calculate": {
+            "type": "script",
+            "script_trust_level": "trusted",
+            "script": "a = float(_inputs.get('a', 0)); b = float(_inputs.get('b', 0)); op = _inputs.get('op', 'add'); _result = (a + b) if op == 'add' else ((a - b) if op == 'sub' else ((a * b) if op == 'mul' else ((a / b if b != 0 else 'division by zero') if op == 'div' else 'unsupported op')))"
+          }
+        }
+      }
+    },
+    {
+      "id": "pb_tool",
+      "type": "Prompt_Builder",
+      "label": "追加工具结果",
+      "config": {
+        "history": "chat_history"
+      }
+    },
+    {
+      "id": "pb_assistant",
+      "type": "Prompt_Builder",
+      "label": "助手最终响应",
+      "config": {
+        "history": "chat_history"
+      }
+    },
+    {
+      "id": "log_1",
+      "type": "Log",
+      "label": "输出日志"
+    }
+  ],
+  "edges": [
+    {
+      "source": "trigger_1",
+      "sourcePort": "payload",
+      "target": "pb_user",
+      "targetPort": "user"
+    },
+    {
+      "source": "pb_user",
+      "sourcePort": "messages",
+      "target": "llm_1",
+      "targetPort": "messages"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message.has_tool_calls",
+      "target": "router_tool",
+      "targetPort": "input"
+    },
+    {
+      "source": "router_tool",
+      "sourcePort": "tool_call",
+      "target": "tool_exec"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message.tool_calls",
+      "target": "tool_exec",
+      "targetPort": "tool_calls"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message",
+      "target": "pb_tool",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "tool_exec",
+      "sourcePort": "tool_messages",
+      "target": "pb_tool",
+      "targetPort": "tool_results"
+    },
+    {
+      "source": "pb_tool",
+      "sourcePort": "messages",
+      "target": "llm_1",
+      "targetPort": "messages"
+    },
+    {
+      "source": "router_tool",
+      "sourcePort": "final",
+      "target": "pb_assistant"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message",
+      "target": "pb_assistant",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "pb_assistant",
+      "target": "log_1"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message.content",
+      "target": "log_1",
+      "targetPort": "message"
+    },
+    {
+      "source": "pb_assistant",
+      "sourcePort": "",
+      "target": "trigger_1",
+      "targetPort": ""
+    }
+  ]
+}

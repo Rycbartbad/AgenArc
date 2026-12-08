@@ -9,6 +9,7 @@ and trigger the graph when events arrive.
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -93,10 +94,16 @@ class EventPlugin(ABC):
 
 class TriggerCallback:
     """
-    Helper class to manage trigger callbacks and graph execution.
+    Helper class to manage trigger callbacks and graph execution with per-session isolation.
     """
 
-    def __init__(self, engine: Any, state_manager: Any | None = None, execution_mode: Any = None):
+    def __init__(
+        self,
+        engine: Any,
+        state_manager: Any | None = None,
+        execution_mode: Any = None,
+        max_sessions: int = 256,
+    ):
         self.engine = engine
         self.state_manager = state_manager
         from agenarc.engine.executor import ExecutionMode
@@ -104,14 +111,50 @@ class TriggerCallback:
         self.execution_mode = execution_mode if execution_mode is not None else ExecutionMode.ASYNC
         self._running = False
         self._lock = asyncio.Lock()
-        self._session_state: Any | None = None  # Session-persistent state for multi-turn
+        self._max_sessions = max(1, max_sessions)
+        self._sessions: OrderedDict[str, Any] = OrderedDict()
+        self._session_state: Any | None = None  # Latest/default session state
 
     def _get_graph_id(self) -> str:
         """Get a graph identifier from source nodes."""
-        if not self.engine._graph:
+        if not self.engine.graph:
             return "agent"
-        source_nodes = self.engine._find_source_nodes()
+        source_nodes = (
+            self.engine.source_nodes if hasattr(self.engine, "source_nodes") else self.engine._find_source_nodes()
+        )
         return source_nodes[0].id if source_nodes else "agent"
+
+    @staticmethod
+    def _derive_session_key(event_data: dict[str, Any]) -> str:
+        """Isolate multi-turn sessions by source + group/user when present."""
+        source = str(event_data.get("source") or "default")
+        group_id = event_data.get("group_id")
+        user_id = event_data.get("user_id")
+        if group_id:
+            return f"{source}:group:{group_id}"
+        if user_id:
+            return f"{source}:user:{user_id}"
+        return "default"
+
+    def _get_or_create_session_state(self, session_key: str) -> Any:
+        from agenarc.engine.state import StateManager
+
+        if session_key == "default" and self._session_state is not None:
+            return self._session_state
+
+        if session_key in self._sessions:
+            self._sessions.move_to_end(session_key)
+            return self._sessions[session_key]
+
+        state = StateManager(auto_checkpoint=self.engine.enable_checkpoint)
+        exec_id = getattr(self.engine, "execution_id", "") or f"event_{session_key}"
+        state.initialize(exec_id, self._get_graph_id())
+        self._sessions[session_key] = state
+        while len(self._sessions) > self._max_sessions:
+            self._sessions.popitem(last=False)
+        if session_key == "default":
+            self._session_state = state
+        return state
 
     async def __call__(self, event_data: dict[str, Any]) -> None:
         """
@@ -125,19 +168,14 @@ class TriggerCallback:
 
         async with self._lock:
             try:
-                from agenarc.engine.state import StateManager
+                session_key = self._derive_session_key(event_data)
+                state = self._get_or_create_session_state(session_key)
 
-                graph_id = self._get_graph_id()
-
-                if self._session_state is None:
-                    self._session_state = StateManager(auto_checkpoint=self.engine.enable_checkpoint)
-                    self._session_state.initialize(self.engine._execution_id or "event_session", graph_id)
-                state = self._session_state
-
-                # Attach state to engine
-                self.engine._state = state
-
-                # Execute with event payload
+                # Attach session state to engine and execute
+                if hasattr(self.engine, "set_state"):
+                    self.engine.set_state(state)
+                else:
+                    self.engine._state = state
                 await self.engine.execute(event_data, mode=self.execution_mode)
 
             except Exception as e:
@@ -154,6 +192,12 @@ class TriggerCallback:
         """Mark as stopped."""
         self._running = False
 
-    def reset_session(self) -> None:
-        """Reset session state for new conversation."""
-        self._session_state = None
+    def reset_session(self, session_key: str | None = None) -> None:
+        """Reset one session or all sessions for new conversation."""
+        if session_key is None:
+            self._session_state = None
+            self._sessions.clear()
+        else:
+            self._sessions.pop(session_key, None)
+            if session_key == "default":
+                self._session_state = None

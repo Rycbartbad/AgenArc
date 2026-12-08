@@ -35,12 +35,9 @@ class TriggerOperator(IOperator):
         and stored in context as payload.
 
     Outputs:
-        payload: The initial data payload (event data or manual input)
-        source: Event source name (e.g., "qq", "webhook", "manual")
-        user_id: User identifier (source-specific)
-        group_id: Group identifier (0 if not applicable)
-        message: Message content
-        raw: Raw event data
+        payload: Primary input data (event message/data or manual payload)
+        meta: Normalized event metadata (source, timestamp, user_id, group_id,
+              message, message_type, raw, token)
 
     Usage:
         # Event-driven: event plugin passes standardized event
@@ -70,49 +67,48 @@ class TriggerOperator(IOperator):
     def get_output_ports(self) -> list[Port]:
         return [
             Port(name="payload", type="any", description="Initial payload (event data or manual input)"),
-            Port(name="source", type="string", description="Event source: qq, webhook, manual, timer"),
-            Port(name="user_id", type="any", description="User identifier"),
-            Port(name="group_id", type="any", description="Group identifier (0 if not applicable)"),
-            Port(name="message", type="any", description="Message content"),
-            Port(name="message_type", type="string", description="Message type: private or group"),
-            Port(name="raw", type="any", description="Raw event data"),
-            Port(name="timestamp", type="number", description="Event timestamp"),
-            Port(name="token", type="string", description="Event token (for authentication)"),
+            Port(
+                name="meta",
+                type="object",
+                description="Event metadata (source, timestamp, user_id, group_id, message, message_type, raw, token)",
+            ),
         ]
 
     async def execute(self, inputs: dict[str, Any], context: ExecutionContext) -> dict[str, Any]:
-        # Trigger normalizes the initial payload into standardized event fields
-        payload = context.get("payload", {})
+        # Trigger separates primary data (payload) from normalized event/request metadata (meta).
+        raw_payload = context.get("payload")
 
-        # Build standardized event dict from available sources
-        if isinstance(payload, dict):
-            # Use payload dict as primary source, with fallback to context
-            result = {
-                "payload": payload,
-                "source": payload.get("source") or context.get("source", "manual"),
-                "user_id": payload.get("user_id") or context.get("user_id"),
-                "group_id": payload.get("group_id") or context.get("group_id", 0),
-                "message": payload.get("message") or context.get("message"),
-                "message_type": payload.get("message_type") or context.get("message_type", "private"),
-                "raw": payload.get("raw", payload),
-                "timestamp": payload.get("timestamp") or context.get("timestamp", 0),
-                "token": payload.get("token") or context.get("token"),
+        if isinstance(raw_payload, dict):
+            payload: Any = raw_payload
+            meta: dict[str, Any] = {
+                "source": raw_payload.get("source") or context.get("source", "manual"),
+                "timestamp": raw_payload.get("timestamp") or context.get("timestamp", 0),
+                "user_id": raw_payload.get("user_id") or context.get("user_id"),
+                "group_id": raw_payload.get("group_id") or context.get("group_id", 0),
+                "message": raw_payload.get("message") or context.get("message"),
+                "message_type": raw_payload.get("message_type") or context.get("message_type", "private"),
+                "raw": raw_payload.get("raw", raw_payload),
+                "token": raw_payload.get("token") or context.get("token"),
             }
         else:
-            # Simple/empty payload (string, None, etc.)
-            result = {
-                "payload": payload or {},
+            event_message = context.get("message")
+            payload = (
+                raw_payload
+                if raw_payload is not None and raw_payload != ""
+                else (event_message if event_message is not None else {})
+            )
+            meta = {
                 "source": context.get("source", "manual"),
+                "timestamp": context.get("timestamp", 0),
                 "user_id": context.get("user_id"),
                 "group_id": context.get("group_id", 0),
-                "message": payload or context.get("message"),
+                "message": event_message if event_message is not None else raw_payload,
                 "message_type": context.get("message_type", "private"),
                 "raw": context.get("raw"),
-                "timestamp": context.get("timestamp", 0),
                 "token": context.get("token"),
             }
 
-        return result
+        return {"payload": payload, "meta": meta}
 
 
 class Memory_IO_Operator(IOperator):
@@ -174,14 +170,14 @@ class Memory_IO_Operator(IOperator):
         if transactional and isinstance(state, StateManager) and not state.in_transaction:
             state.enable_transaction()
 
-        mode = context.get("_memory_mode", MemoryMode.READ.value)
+        mode = node_config.get("mode") or context.get("_memory_mode", MemoryMode.READ.value)
+        use_checkpoint = node_config.get("checkpoint") or context.get("_memory_checkpoint")
 
         async with self._lock:
             if mode == MemoryMode.READ.value or mode == "read":
-                # In transactional mode, check pending writes first
-                if isinstance(state, StateManager) and state.in_transaction:
-                    value = state.get_transactional(key)
-                    if value is not None or key in state._transactional_pending:
+                if isinstance(state, StateManager):
+                    value, found = state.get_storage(key)
+                    if found:
                         return {"value": value, "success": True}
                 value = self._storage.get(key)
                 return {"value": value, "success": value is not None}
@@ -189,26 +185,22 @@ class Memory_IO_Operator(IOperator):
             elif mode == MemoryMode.WRITE.value or mode == "write":
                 value = inputs.get("value")
 
-                if isinstance(state, StateManager) and state.in_transaction:
-                    # Add to pending writes (not yet committed)
-                    state.set_transactional(key, value)
+                if isinstance(state, StateManager):
+                    state.set_storage(key, value)
+                    if not state.in_transaction and use_checkpoint:
+                        self._persist_to_disk(key, value)
                 else:
-                    # Direct write (original behavior)
                     self._storage[key] = value
-
-                    # If checkpoint requested, persist to disk
-                    if context.get("_memory_checkpoint"):
+                    if use_checkpoint:
                         self._persist_to_disk(key, value)
 
                 return {"value": value, "success": True}
 
             elif mode == MemoryMode.DELETE.value or mode == "delete":
-                if isinstance(state, StateManager) and state.in_transaction:
-                    # Mark for deletion in pending
-                    state.set_transactional(key, None)
+                if isinstance(state, StateManager):
+                    state.delete_storage(key)
                 else:
-                    if key in self._storage:
-                        del self._storage[key]
+                    self._storage.pop(key, None)
                 return {"value": None, "success": True}
 
         return {"value": None, "success": False}
@@ -394,13 +386,6 @@ class Script_Node_Operator(IOperator):
             # Loop variables if available
         }
 
-        # Add all context values with prefix
-        # This allows expressions like: {{context.my_var}}
-        {
-            "input": context.get("input"),
-            "payload": context.get("payload"),
-        }
-
         # Add node inputs from graph edges
         if inputs:
             eval_context["inputs"] = inputs
@@ -428,7 +413,12 @@ class Script_Node_Operator(IOperator):
             inputs: Node inputs from graph edges
             developer_mode: If True, use less restricted globals (DANGEROUS)
         """
-        # Create globals for statement execution
+        # Build safe execution namespace and pre-check trusted AST
+        if not developer_mode:
+            self._validate_trusted_statements(script)
+
+        safe_ctx: Any = context if developer_mode else _SafeScriptContextProxy(context)
+
         if developer_mode:
             # Developer mode: use unrestricted globals (DANGEROUS - full Python access)
             # Optional modules: gracefully degrade if not installed
@@ -440,8 +430,8 @@ class Script_Node_Operator(IOperator):
 
             script_globals = {
                 "__builtins__": __builtins__,
-                "context": context,
-                "_ctx": context,
+                "context": safe_ctx,
+                "_ctx": safe_ctx,
                 "_inputs": inputs or {},
                 "_result": None,
                 "asyncio": asyncio,
@@ -487,18 +477,66 @@ class Script_Node_Operator(IOperator):
                 },
             }
             script_globals = safe_globals.copy()
-            script_globals["context"] = context
-            script_globals["_ctx"] = context
+            script_globals["context"] = safe_ctx
+            script_globals["_ctx"] = safe_ctx
             script_globals["_inputs"] = inputs or {}
             script_globals["_result"] = None
 
-        # Run in executor to avoid blocking
-        # Use script_globals as both globals AND locals (single namespace)
-        # so that _result assignments from the script are captured correctly.
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, lambda: exec(script, script_globals))
+        # Run in executor to avoid blocking, bounded by timeout
+        loop = asyncio.get_running_loop()
+        await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: exec(script, script_globals)),
+            timeout=max(1, self._timeout),
+        )
 
         return script_globals.get("_result")
+
+    @staticmethod
+    def _validate_trusted_statements(script: str) -> None:
+        """AST pre-check for trusted statement execution to block imports and dunder escapes."""
+        import ast
+
+        from agenarc.engine.ast_evaluator import DANGEROUS_ATTRIBUTES, ASTEvaluatorError
+
+        tree = ast.parse(script, mode="exec")
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                raise ASTEvaluatorError("Import statements are not allowed in 'trusted' mode")
+            if isinstance(node, ast.Attribute) and (node.attr in DANGEROUS_ATTRIBUTES or node.attr.startswith("__")):
+                raise ASTEvaluatorError(f"Attribute '{node.attr}' is not allowed in 'trusted' mode")
+            if isinstance(node, ast.Name) and node.id.startswith("__"):
+                raise ASTEvaluatorError(f"Identifier '{node.id}' is not allowed in 'trusted' mode")
+
+
+class _SafeScriptContextProxy:
+    """Restricted context proxy for trusted Script_Node execution (hides internal _state)."""
+
+    def __init__(self, context: ExecutionContext):
+        self._ctx = context
+
+    @property
+    def execution_id(self) -> str:
+        return self._ctx.execution_id
+
+    @property
+    def graph_id(self) -> str:
+        return self._ctx.graph_id
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if isinstance(key, str) and key.startswith("_"):
+            return default
+        return self._ctx.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        if isinstance(key, str) and key.startswith("_"):
+            raise PermissionError("Cannot overwrite internal engine keys from Script_Node")
+        self._ctx.set(key, value)
+
+    def get_node_output(self, node_id: str, port_name: str) -> Any:
+        return self._ctx.get_node_output(node_id, port_name)
+
+    def get_node_outputs(self, node_id: str) -> dict[str, Any]:
+        return self._ctx.get_node_outputs(node_id)
 
 
 class Log_Node_Operator(IOperator):
@@ -631,83 +669,13 @@ class Context_Get_Operator(IOperator):
         return {"value": default}
 
 
-# Prompt_Builder_Operator extracted to prompt_builder.py
+# Prompt_Builder_Operator & ToolExecutorOperator extracted to dedicated modules
 from agenarc.operators.prompt_builder import Prompt_Builder_Operator  # noqa: F401
+from agenarc.operators.registry import get_default_registry  # noqa: E402
+from agenarc.operators.tool_executor import ToolExecutorOperator  # noqa: F401, E402
 
-# Registry of all built-in operators
-BUILTIN_OPERATORS: dict[str, type | None] = {
-    "Trigger": TriggerOperator,
-    "Memory_I/O": Memory_IO_Operator,
-    "Script_Node": Script_Node_Operator,
-    "Log": Log_Node_Operator,
-    "Prompt_Builder": Prompt_Builder_Operator,
-    "Context_Set": Context_Set_Operator,
-    "Context_Get": Context_Get_Operator,
-    "Join": None,  # Loaded from join.py
-    "Router": None,  # Loaded from router.py
-    "LLM_Task": None,  # Loaded from llm.py
-    "SubGraph": None,  # Loaded from subgraph.py
-}
-
-
-def _register_llm_operators():
-    """Register LLM operators from llm.py."""
-    try:
-        from agenarc.operators.llm import LLM_Task_Operator
-
-        BUILTIN_OPERATORS["LLM_Task"] = LLM_Task_Operator
-    except ImportError as e:
-        logger.warning("LLM operators not available (import failed): %s", e)
-
-
-def _register_router_operator():
-    """Register Router operator from router.py."""
-    try:
-        from agenarc.operators.router import RouterOperator
-
-        BUILTIN_OPERATORS["Router"] = RouterOperator
-    except ImportError as e:
-        logger.warning("Router operator not available (import failed): %s", e)
-
-
-def _register_join_operator():
-    """Register Join operator from join.py."""
-    try:
-        from agenarc.operators.join import JoinOperator
-
-        BUILTIN_OPERATORS["Join"] = JoinOperator
-    except ImportError as e:
-        logger.warning("Join operator not available (import failed): %s", e)
-
-
-def _register_evolution_operators():
-    """Register evolution operators (Asset_Reader, Asset_Writer, Runtime_Reload)."""
-    try:
-        from agenarc.operators.evolution import get_evolution_operators
-
-        evolution_ops = get_evolution_operators()
-        for name, op_class in evolution_ops.items():
-            BUILTIN_OPERATORS[name] = op_class
-    except ImportError as e:
-        logger.warning("Evolution operators not available (import failed): %s", e)
-
-
-def _register_subgraph():
-    """Register SubGraph operator from subgraph.py."""
-    try:
-        from agenarc.operators.subgraph import SubGraphOperator
-
-        BUILTIN_OPERATORS["SubGraph"] = SubGraphOperator
-    except ImportError as e:
-        logger.warning("SubGraph operator not available (import failed): %s", e)
-
-
-# Auto-register operators on import
-_register_llm_operators()
-_register_router_operator()
-_register_join_operator()
-_register_evolution_operators()
-_register_subgraph()
+# Backward-compatible dict view populated cleanly via OperatorRegistry (no None placeholders)
+BUILTIN_OPERATORS: dict[str, type | None] = dict(get_default_registry().as_dict())
 
 
 def get_builtin_operator(node_type: str) -> IOperator | None:

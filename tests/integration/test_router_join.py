@@ -45,7 +45,7 @@ class TestRouterOperator:
                 {"id": "log_b", "type": "Log", "label": "Path B"},
             ],
             "edges": [
-                {"source": "trigger_1", "target": "router_1"},
+                {"source": "trigger_1", "sourcePort": "payload", "target": "router_1", "targetPort": "input"},
                 {"source": "router_1", "sourcePort": "path_a", "target": "log_a"},
                 {"source": "router_1", "sourcePort": "path_b", "target": "log_b"},
             ],
@@ -57,8 +57,8 @@ class TestRouterOperator:
 
         assert result.status == "success"
         assert result.node_results["router_1"].status == NodeStatus.COMPLETED
-        # Both branches may execute (Router evaluates all conditions)
         assert result.node_results["log_a"].status == NodeStatus.COMPLETED
+        assert result.node_results["log_b"].status == NodeStatus.SKIPPED
 
     @pytest.mark.asyncio
     async def test_router_no_match_uses_default(self):
@@ -342,3 +342,118 @@ class TestRouterJoinFlow:
 
         assert result.status == "success"
         assert result.node_results["join_1"].status == NodeStatus.COMPLETED
+
+
+class TestRouterPruningAndLoops:
+    """Tests for Router branch pruning (all modes) and feedback loops."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode_name", ["SYNC", "ASYNC", "PARALLEL"])
+    async def test_router_prunes_unselected_branch_in_all_modes(self, mode_name):
+        """Unselected Router branches must be SKIPPED rather than executed."""
+        from agenarc.engine.executor import ExecutionMode
+
+        data = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {
+                    "id": "r",
+                    "type": "Router",
+                    "label": "Route",
+                    "config": {
+                        "conditions": [
+                            {"ref": "input", "operator": "EQ", "value": "go", "output": "yes"},
+                            {"ref": "input", "operator": "EQ", "value": "stop", "output": "no"},
+                        ]
+                    },
+                },
+                {"id": "yes_node", "type": "Log", "label": "Yes"},
+                {"id": "no_node", "type": "Log", "label": "No"},
+            ],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "r", "targetPort": "input"},
+                {"source": "r", "sourcePort": "yes", "target": "yes_node", "targetPort": "message"},
+                {"source": "r", "sourcePort": "no", "target": "no_node", "targetPort": "message"},
+            ],
+        }
+        engine = create_test_engine()
+        engine.load_protocol(data, validate=False)
+        result = await engine.execute({"payload": "go"}, mode=ExecutionMode[mode_name])
+
+        assert result.status == "success"
+        assert result.node_results["yes_node"].status == NodeStatus.COMPLETED
+        assert result.node_results["no_node"].status == NodeStatus.SKIPPED
+
+    @pytest.mark.asyncio
+    async def test_router_feedback_loop_and_max_iterations(self):
+        """Router feedback loop terminates cleanly without deadlock and enforces max_iterations."""
+        data = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {
+                    "id": "step",
+                    "type": "Script_Node",
+                    "label": "Increment",
+                    "config": {
+                        "script": "_result = context.get('count', 0) + 1; context.set('count', _result)",
+                        "script_trust_level": "trusted",
+                    },
+                },
+                {
+                    "id": "r",
+                    "type": "Router",
+                    "label": "Loop Check",
+                    "config": {
+                        "max_iterations": 5,
+                        "conditions": [
+                            {"ref": "context.count", "operator": "LT", "value": 3, "output": "again"},
+                        ],
+                        "default": "done",
+                    },
+                },
+                {"id": "end", "type": "Log", "label": "Done"},
+            ],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "step", "targetPort": "input"},
+                {"source": "step", "sourcePort": "result", "target": "r", "targetPort": "input"},
+                {"source": "r", "sourcePort": "again", "target": "step", "targetPort": "input"},
+                {"source": "r", "sourcePort": "done", "target": "end", "targetPort": "message"},
+            ],
+        }
+        engine = create_test_engine()
+        engine.load_protocol(data, validate=False)
+        result = await engine.execute({"payload": "start"})
+
+        assert result.status == "success"
+        assert engine._state.get_global("count") == 3
+        assert result.node_results["end"].status == NodeStatus.COMPLETED
+
+    @pytest.mark.asyncio
+    async def test_router_repeated_executions_do_not_exhaust_loop_limit(self):
+        """Running the same Router graph >100 times on one engine must reset iteration count."""
+        data = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {
+                    "id": "r",
+                    "type": "Router",
+                    "label": "Route",
+                    "config": {
+                        "conditions": [{"ref": "input", "operator": "EQ", "value": "go", "output": "a"}],
+                    },
+                },
+                {"id": "la", "type": "Log", "label": "A"},
+            ],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "r", "targetPort": "input"},
+                {"source": "r", "sourcePort": "a", "target": "la", "targetPort": "message"},
+            ],
+        }
+        engine = create_test_engine()
+        engine.load_protocol(data, validate=False)
+        for _ in range(105):
+            res = await engine.execute({"payload": "go"})
+            assert res.status == "success"

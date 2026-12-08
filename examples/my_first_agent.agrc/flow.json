@@ -8,44 +8,116 @@
       "config": {}
     },
     {
-      "id": "script_node_6",
-      "type": "Script_Node",
-      "label": "Script_Node",
-      "config": {
-        "script_trust_level": "developer"
-      }
-    },
-    {
       "id": "pb_user",
       "type": "Prompt_Builder",
       "label": "用户输入",
       "config": {
-        "history": "chat_history"
+        "history": "react_history"
       }
     },
     {
       "id": "llm_1",
       "type": "LLM_Task",
-      "label": "LLM 调用",
+      "label": "ReAct 推理 (Thought/Action)",
       "config": {
-        "provider": "openrouter",
-        "model": "openrouter/free",
-        "temperature": 0.7,
-        "system_prompt": "你是我的人工智能助手，协助我完成各种任务。"
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "temperature": 0.3,
+        "thinking": "auto",
+        "thinking_effort": "medium",
+        "system_prompt": "你是一个遵循 ReAct（Thought -> Action -> Observation -> Answer）范式的极简核心智能体。需要外部计算或精确结果时调用工具，根据观察结果继续推理，直到给出简洁准确的最终答复。",
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "calculate",
+              "description": "Evaluate basic arithmetic (add, sub, mul, div) on two numbers",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "number",
+                    "description": "First operand"
+                  },
+                  "b": {
+                    "type": "number",
+                    "description": "Second operand"
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "add",
+                      "sub",
+                      "mul",
+                      "div"
+                    ],
+                    "description": "Arithmetic operation"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b",
+                  "op"
+                ]
+              }
+            }
+          }
+        ],
+        "tool_choice": "auto"
+      }
+    },
+    {
+      "id": "router_react",
+      "type": "Router",
+      "label": "ReAct 路由 (Action?)",
+      "config": {
+        "max_iterations": 10,
+        "conditions": [
+          {
+            "ref": "input",
+            "operator": "eq",
+            "value": true,
+            "output": "act"
+          }
+        ],
+        "default": "finish"
+      }
+    },
+    {
+      "id": "tool_exec",
+      "type": "Tool_Executor",
+      "label": "工具执行 (Action)",
+      "config": {
+        "parallel": true,
+        "tools": {
+          "calculate": {
+            "type": "script",
+            "script_trust_level": "trusted",
+            "script": "a = float(_inputs.get('a', 0)); b = float(_inputs.get('b', 0)); op = _inputs.get('op', 'add'); _result = (a + b) if op == 'add' else ((a - b) if op == 'sub' else ((a * b) if op == 'mul' else ((a / b if b != 0 else 'division by zero') if op == 'div' else 'unsupported op')))"
+          }
+        }
+      }
+    },
+    {
+      "id": "pb_tool",
+      "type": "Prompt_Builder",
+      "label": "追加观察 (Observation)",
+      "config": {
+        "history": "react_history"
       }
     },
     {
       "id": "pb_assistant",
       "type": "Prompt_Builder",
-      "label": "助手响应",
+      "label": "保存回复 (Final)",
       "config": {
-        "history": "chat_history"
+        "history": "react_history"
       }
     },
     {
       "id": "log_1",
       "type": "Log",
-      "label": "日志",
+      "label": "输出",
       "config": {}
     }
   ],
@@ -64,13 +136,61 @@
     },
     {
       "source": "llm_1",
-      "sourcePort": "response",
+      "sourcePort": "message.has_tool_calls",
+      "target": "router_react",
+      "targetPort": "input"
+    },
+    {
+      "source": "router_react",
+      "sourcePort": "act",
+      "target": "tool_exec",
+      "targetPort": ""
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message.tool_calls",
+      "target": "tool_exec",
+      "targetPort": "tool_calls"
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message",
+      "target": "pb_tool",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "tool_exec",
+      "sourcePort": "tool_messages",
+      "target": "pb_tool",
+      "targetPort": "tool_results"
+    },
+    {
+      "source": "pb_tool",
+      "sourcePort": "messages",
+      "target": "llm_1",
+      "targetPort": "messages"
+    },
+    {
+      "source": "router_react",
+      "sourcePort": "finish",
+      "target": "pb_assistant",
+      "targetPort": ""
+    },
+    {
+      "source": "llm_1",
+      "sourcePort": "message",
       "target": "pb_assistant",
       "targetPort": "assistant"
     },
     {
+      "source": "pb_assistant",
+      "sourcePort": "",
+      "target": "log_1",
+      "targetPort": ""
+    },
+    {
       "source": "llm_1",
-      "sourcePort": "response",
+      "sourcePort": "message.content",
       "target": "log_1",
       "targetPort": "message"
     },

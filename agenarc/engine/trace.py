@@ -42,10 +42,13 @@ def _truncate_value(value: Any, max_len: int = 500) -> Any:
 
 
 def _extract_tokens(outputs: dict | None) -> dict | None:
-    """Extract token usage from LLM node outputs."""
+    """Extract token usage from LLM node outputs (supports top-level usage or response.usage)."""
     if not outputs or not isinstance(outputs, dict):
         return None
     usage = outputs.get("usage")
+    if not isinstance(usage, dict):
+        resp = outputs.get("response")
+        usage = resp.get("usage") if isinstance(resp, dict) else None
     if not usage or not isinstance(usage, dict):
         return None
     tokens = {}
@@ -53,6 +56,8 @@ def _extract_tokens(outputs: dict | None) -> dict | None:
         tokens["prompt"] = usage["prompt_tokens"]
     if "completion_tokens" in usage:
         tokens["completion"] = usage["completion_tokens"]
+    if "reasoning_tokens" in usage and usage["reasoning_tokens"]:
+        tokens["reasoning"] = usage["reasoning_tokens"]
     return tokens if tokens else None
 
 
@@ -63,16 +68,21 @@ class TraceCollector:
     Thread-safe via asyncio.Lock. Each execution is keyed by exec_id.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_executions: int = 100) -> None:
         self._traces: dict[str, list[NodeTrace]] = {}
         self._active: dict[str, dict[str, NodeTrace]] = {}
+        self._max_executions = max(1, max_executions)
         self._lock = asyncio.Lock()
 
     async def start_execution(self, exec_id: str) -> None:
-        """Begin tracking a new execution."""
+        """Begin tracking a new execution, evicting oldest traces when full."""
         async with self._lock:
             self._traces[exec_id] = []
             self._active[exec_id] = {}
+            while len(self._traces) > self._max_executions:
+                oldest_id = next(iter(self._traces))
+                self._traces.pop(oldest_id, None)
+                self._active.pop(oldest_id, None)
 
     async def start_node(
         self,
@@ -128,8 +138,12 @@ class TraceCollector:
             self._traces[exec_id].append(trace)
 
     async def add_children(self, exec_id: str, node_id: str, children: list[dict]) -> None:
-        """Add child branch info to a completed Router node trace."""
+        """Add child branch info to a running or completed node trace."""
         async with self._lock:
+            active_trace = self._active.get(exec_id, {}).get(node_id)
+            if active_trace is not None:
+                active_trace.children.extend(children)
+                return
             traces = self._traces.get(exec_id, [])
             # Search in reverse to find the most recent trace for this node
             for trace in reversed(traces):

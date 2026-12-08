@@ -946,3 +946,270 @@ class TestHandleNodeError:
 
         trigger = engine._graph.get_node("trigger_1")
         await engine._execute_node(trigger)
+
+
+class TestP0ExecutorFixes:
+    """Tests for parallel context isolation, lifecycle, output_to_context, errorNode, and manifest."""
+
+    @pytest.mark.asyncio
+    async def test_parallel_node_config_isolation(self):
+        """Concurrent nodes in PARALLEL mode must see their own _node_config without cross-talk."""
+        from agenarc.operators.operator import IOperator
+        from agenarc.protocol.schema import Port
+
+        seen_configs: dict[str, str] = {}
+
+        class InspectConfigOp(IOperator):
+            @property
+            def name(self) -> str:
+                return "test.inspect"
+
+            def get_input_ports(self) -> list[Port]:
+                return [Port(name="in", type="any", default=None)]
+
+            def get_output_ports(self) -> list[Port]:
+                return [Port(name="out", type="string")]
+
+            async def execute(self, inputs, context):
+                nid = context.get("_node_id")
+                await asyncio.sleep(0.02)
+                cfg = context.get("_node_config")
+                seen_configs[nid] = cfg.get("tag")
+                return {"out": cfg.get("tag")}
+
+        data = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {"id": "a", "type": "LLM_Task", "label": "A", "config": {"tag": "alpha"}},
+                {"id": "b", "type": "LLM_Task", "label": "B", "config": {"tag": "beta"}},
+            ],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "a", "targetPort": "in"},
+                {"source": "t", "sourcePort": "payload", "target": "b", "targetPort": "in"},
+            ],
+        }
+        engine = ExecutionEngine(max_parallel=4, enable_checkpoint=False)
+        from agenarc.operators.builtin import TriggerOperator
+
+        engine.register_builtin_operator("Trigger", TriggerOperator)
+        engine.register_builtin_operator("LLM_Task", InspectConfigOp)
+        engine.load_protocol(data, validate=False)
+
+        result = await engine.execute({"payload": "go"}, mode=ExecutionMode.PARALLEL)
+        assert result.status == "success"
+        assert seen_configs == {"a": "alpha", "b": "beta"}
+
+    @pytest.mark.asyncio
+    async def test_operator_lifecycle_prepare_and_cleanup(self):
+        """Engine caches operators per node and invokes prepare() and close()->cleanup()."""
+        from agenarc.operators.operator import IOperator
+        from agenarc.protocol.schema import Port
+
+        events: list[str] = []
+
+        class LifecycleOp(IOperator):
+            def __init__(self):
+                events.append("init")
+
+            @property
+            def name(self) -> str:
+                return "test.lifecycle"
+
+            def get_input_ports(self) -> list[Port]:
+                return []
+
+            def get_output_ports(self) -> list[Port]:
+                return [Port(name="val", type="string")]
+
+            async def prepare(self) -> None:
+                events.append("prepare")
+
+            async def execute(self, inputs, context):
+                events.append("execute")
+                return {"val": "ok"}
+
+            async def cleanup(self) -> None:
+                events.append("cleanup")
+
+        data = {
+            "version": "1.0.0",
+            "nodes": [{"id": "t", "type": "Trigger", "label": "Start"}],
+            "edges": [],
+        }
+        engine = ExecutionEngine(enable_checkpoint=False)
+        engine.register_builtin_operator("Trigger", LifecycleOp)
+        engine.load_protocol(data)
+
+        await engine.execute()
+        await engine.execute()
+        await engine.close()
+
+        assert events == ["init", "prepare", "execute", "execute", "cleanup"]
+
+    @pytest.mark.asyncio
+    async def test_output_to_context_and_global_error_node(self):
+        """output_to_context stores outputs into global context and errorNode runs on unhandled failure."""
+        from agenarc.operators.builtin import Context_Set_Operator, TriggerOperator
+        from agenarc.operators.operator import IOperator
+        from agenarc.protocol.schema import Port
+
+        class FailOp(IOperator):
+            @property
+            def name(self) -> str:
+                return "test.fail"
+
+            def get_input_ports(self) -> list[Port]:
+                return []
+
+            def get_output_ports(self) -> list[Port]:
+                return []
+
+            async def execute(self, inputs, context):
+                raise RuntimeError("boom")
+
+        captured_err: dict[str, str] = {}
+
+        class ErrHandlerOp(IOperator):
+            @property
+            def name(self) -> str:
+                return "test.err_handler"
+
+            def get_input_ports(self) -> list[Port]:
+                return []
+
+            def get_output_ports(self) -> list[Port]:
+                return [Port(name="handled", type="boolean")]
+
+            async def execute(self, inputs, context):
+                captured_err["node"] = context.get("_error_node_id")
+                captured_err["msg"] = context.get("_error_message")
+                return {"handled": True}
+
+        # 1. Test output_to_context end-to-end
+        ok_data = {
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "id": "t",
+                    "type": "Trigger",
+                    "label": "Start",
+                    "outputs": [{"name": "payload", "type": "any"}],
+                    "config": {"output_to_context": {"saved_payload": {"ref": "outputs.payload"}}},
+                }
+            ],
+            "edges": [],
+        }
+        engine = ExecutionEngine(enable_checkpoint=False)
+        engine.register_builtin_operator("Trigger", TriggerOperator)
+        engine.register_builtin_operator("Context_Set", Context_Set_Operator)
+        engine.load_protocol(ok_data)
+        res = await engine.execute({"payload": "hello-ctx"})
+        assert res.status == "success"
+        assert engine.state.get_global("saved_payload") == "hello-ctx"
+
+        # 2. Test global errorNode
+        err_data = {
+            "version": "1.0.0",
+            "errorNode": "err_handler",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Start"},
+                {"id": "err_handler", "type": "Log", "label": "Error Handler"},
+            ],
+            "edges": [{"source": "t", "target": "err_handler"}],
+        }
+        engine2 = ExecutionEngine(enable_checkpoint=False)
+        engine2.register_builtin_operator("Trigger", FailOp)
+        engine2.register_builtin_operator("Log", ErrHandlerOp)
+        engine2.load_protocol(err_data)
+        res2 = await engine2.execute()
+        assert res2.status == "failed"
+        assert captured_err == {"node": "t", "msg": "boom"}
+
+    def test_load_manifest_rwx_permissions(self, tmp_path):
+        """load_manifest preserves rwx dict permissions and immutable_nodes."""
+        import json
+
+        manifest = {
+            "name": "sec_test",
+            "permissions": {"prompts": "r--", "scripts": "rw-", "autonomy_level": "level_2"},
+            "immutable_nodes": ["agrc://prompts/system.pt"],
+        }
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        engine = ExecutionEngine()
+        engine.load_manifest(tmp_path)
+        assert engine._permissions.to_vfs_permissions() == {"prompts": "r--", "scripts": "rw-"}
+        assert engine._immutable_nodes == ["agrc://prompts/system.pt"]
+
+    @pytest.mark.asyncio
+    async def test_resolve_destructured_port_paths(self):
+        """ExecutionEngine resolves dotted sourcePort subfields such as meta.group_id and message.content."""
+        from agenarc.operators.builtin import TriggerOperator
+        from agenarc.operators.operator import IOperator
+        from agenarc.protocol.schema import Port
+
+        captured_inputs = {}
+
+        class FakeLLMOp(IOperator):
+            name = "fake.llm"
+            description = "Fake LLM"
+
+            def get_input_ports(self):
+                return [Port(name="messages", type="any")]
+
+            def get_output_ports(self):
+                return [Port(name="message", type="object"), Port(name="response", type="object")]
+
+            async def execute(self, inputs, context):
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": f"echo:{inputs.get('messages')}",
+                        "reasoning_content": "thought",
+                    },
+                    "response": {"content": "ok", "usage": {"total_tokens": 7}},
+                }
+
+        class SinkOp(IOperator):
+            name = "fake.sink"
+            description = "Sink"
+
+            def get_input_ports(self):
+                return [
+                    Port(name="content", type="any"),
+                    Port(name="group_id", type="any"),
+                    Port(name="has_tc", type="any"),
+                ]
+
+            def get_output_ports(self):
+                return []
+
+            async def execute(self, inputs, context):
+                captured_inputs.update(inputs)
+                return {}
+
+        graph_data = {
+            "version": "1.0.0",
+            "nodes": [
+                {"id": "t", "type": "Trigger", "label": "Trigger"},
+                {"id": "llm", "type": "LLM_Task", "label": "LLM"},
+                {"id": "sink", "type": "Log", "label": "Sink"},
+            ],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "llm", "targetPort": "messages"},
+                {"source": "llm", "sourcePort": "message.content", "target": "sink", "targetPort": "content"},
+                {"source": "t", "sourcePort": "meta.group_id", "target": "sink", "targetPort": "group_id"},
+                {"source": "llm", "sourcePort": "message.has_tool_calls", "target": "sink", "targetPort": "has_tc"},
+            ],
+        }
+        engine = ExecutionEngine(enable_checkpoint=False)
+        engine.register_builtin_operator("Trigger", TriggerOperator)
+        engine.register_builtin_operator("LLM_Task", FakeLLMOp)
+        engine.register_builtin_operator("Log", SinkOp)
+        engine.load_protocol(graph_data)
+
+        res = await engine.execute({"source": "qq", "message": "ping", "user_id": 123, "group_id": 0})
+        assert res.status == "success"
+        assert captured_inputs["content"] == "echo:ping"
+        assert captured_inputs["group_id"] == 0
+        assert captured_inputs["has_tc"] is False

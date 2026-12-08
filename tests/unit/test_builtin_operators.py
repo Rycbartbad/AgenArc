@@ -49,20 +49,13 @@ class TestTriggerOperator:
         """Test operator output ports."""
         op = TriggerOperator()
         ports = op.get_output_ports()
-        assert len(ports) == 9
+        assert len(ports) == 2
         port_names = {p.name for p in ports}
-        assert "payload" in port_names
-        assert "source" in port_names
-        assert "user_id" in port_names
-        assert "group_id" in port_names
-        assert "message" in port_names
-        assert "message_type" in port_names
-        assert "raw" in port_names
-        assert "timestamp" in port_names
+        assert port_names == {"payload", "meta"}
 
     @pytest.mark.asyncio
-    async def test_execute_returns_payload(self):
-        """Test execute returns payload from context."""
+    async def test_execute_returns_payload_and_meta(self):
+        """Test execute returns payload and normalized meta from context."""
         op = TriggerOperator()
         ctx = create_context()
         ctx.set("payload", {"key": "value"})
@@ -70,6 +63,31 @@ class TestTriggerOperator:
         result = await op.execute({}, ctx)
 
         assert result["payload"] == {"key": "value"}
+        assert result["meta"]["source"] == "manual"
+        assert result["meta"]["group_id"] == 0
+        assert result["meta"]["raw"] == {"key": "value"}
+
+    @pytest.mark.asyncio
+    async def test_execute_event_mode_populates_payload_and_meta(self):
+        """Test event-driven mode separates message payload and event meta."""
+        op = TriggerOperator()
+        ctx = create_context()
+        ctx.set("source", "qq")
+        ctx.set("user_id", 12345)
+        ctx.set("group_id", 67890)
+        ctx.set("message", "hello bot")
+        ctx.set("message_type", "group")
+        ctx.set("timestamp", 1700000000)
+
+        result = await op.execute({}, ctx)
+
+        assert result["payload"] == "hello bot"
+        assert result["meta"]["source"] == "qq"
+        assert result["meta"]["user_id"] == 12345
+        assert result["meta"]["group_id"] == 67890
+        assert result["meta"]["message"] == "hello bot"
+        assert result["meta"]["message_type"] == "group"
+        assert result["meta"]["timestamp"] == 1700000000
 
     @pytest.mark.asyncio
     async def test_execute_empty_payload(self):
@@ -80,6 +98,7 @@ class TestTriggerOperator:
         result = await op.execute({}, ctx)
 
         assert result["payload"] == {}
+        assert result["meta"]["source"] == "manual"
 
 
 class TestMemory_IO_Operator:

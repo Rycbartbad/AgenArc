@@ -16,7 +16,6 @@ Features:
 import ast
 import operator as op
 import sys
-import tracemalloc
 from collections.abc import Callable
 from typing import Any
 
@@ -52,7 +51,7 @@ DANGEROUS_ATTRIBUTES: set[str] = {
     "__func__",
     "__self__",
     "__closure__",
-    "__dicto__",
+    "__dict__",
     "__module__",
     "__loader__",
     "__spec__",
@@ -92,6 +91,9 @@ DANGEROUS_ATTRIBUTES: set[str] = {
     "rename",
     "chmod",
     "chown",
+    # String formatting escape vectors
+    "format",
+    "format_map",
     # Import machinery
     "__import__",
     "import_module",
@@ -119,28 +121,39 @@ class SafeContext:
         return value
 
     def _track_value(self, value: Any) -> None:
-        """Track memory usage of a value."""
+        """Track memory usage of a value safely without process-global tracemalloc."""
         value_id = id(value)
-        if value_id not in self._tracked_ids:
-            size = sys.getsizeof(value)
-            # Only track if it's a container (more likely to be large)
-            if isinstance(value, (list, dict, set, str, bytes)):
-                try:
-                    tracemalloc.start()
-                    snapshot = tracemalloc.take_snapshot()
-                    stats = snapshot.statistics("lineno")
-                    total = sum(stat.size for stat in stats)
-                    tracemalloc.stop()
-                    self._current_memory += total
-                except (RuntimeError, ValueError):
-                    # Fallback to sys.getsizeof
-                    self._current_memory += size
+        if value_id in self._tracked_ids:
+            return
+        self._tracked_ids.add(value_id)
 
-                if self._current_memory > self._max_memory_bytes:
-                    raise MemoryLimitError(
-                        f"Expression evaluation exceeded memory limit ({self._max_memory_bytes / 1024 / 1024:.1f} MB)"
-                    )
-            self._tracked_ids.add(value_id)
+        if isinstance(value, (list, dict, set, tuple, str, bytes)):
+            self._current_memory += self._estimate_size(value, visited=set(), budget=10_000)
+            if self._current_memory > self._max_memory_bytes:
+                raise MemoryLimitError(
+                    f"Expression evaluation exceeded memory limit ({self._max_memory_bytes / 1024 / 1024:.1f} MB)"
+                )
+
+    @staticmethod
+    def _estimate_size(obj: Any, visited: set[int], budget: int) -> int:
+        """Bounded recursive size estimation using sys.getsizeof (thread-safe)."""
+        stack = [obj]
+        total = 0
+        steps = 0
+        while stack and steps < budget:
+            curr = stack.pop()
+            cid = id(curr)
+            if cid in visited:
+                continue
+            visited.add(cid)
+            steps += 1
+            total += sys.getsizeof(curr)
+            if isinstance(curr, dict):
+                stack.extend(curr.keys())
+                stack.extend(curr.values())
+            elif isinstance(curr, (list, tuple, set, frozenset)):
+                stack.extend(curr)
+        return total
 
     def __contains__(self, key: str) -> bool:
         return key in self._data
@@ -241,17 +254,12 @@ class ASTEvaluator:
         "isinstance": isinstance,
         "issubclass": issubclass,
         "callable": callable,
-        # Object inspection (getattr removed: can access dangerous attributes)
-        "setattr": setattr,
+        # Object inspection (getattr/vars/setattr/delattr/format removed for sandbox safety)
         "hasattr": hasattr,
-        "delattr": delattr,
-        "vars": vars,
-        "dir": dir,
         "id": id,
         "hash": hash,
         "repr": repr,
         "ascii": ascii,
-        "format": format,
         "ord": ord,
         "chr": chr,
         "bin": bin,
@@ -489,14 +497,17 @@ class ASTEvaluator:
                 left = right
             return True
 
-        # Boolean operations
+        # Boolean operations (short-circuiting)
         if isinstance(node, ast.BoolOp):
-            left = self._eval_node(node.values[0], context)
             is_and = isinstance(node.op, ast.And)
-            for value in node.values[1:]:
-                right = self._eval_node(value, context)
-                left = left and right if is_and else left or right
-            return left
+            result_val = self._eval_node(node.values[0], context)
+            for value_node in node.values[1:]:
+                if is_and and not result_val:
+                    return result_val
+                if not is_and and result_val:
+                    return result_val
+                result_val = self._eval_node(value_node, context)
+            return result_val
 
         # If expressions (ternary)
         if isinstance(node, ast.IfExp):
@@ -533,6 +544,18 @@ class ASTEvaluator:
 
         raise ASTEvaluatorError(f"Unsupported AST node type: {type(node)}")
 
+    @staticmethod
+    def _bind_target(target: ast.AST, value: Any, scope_data: dict[str, Any]) -> None:
+        """Bind comprehension loop target (including tuple/list unpacking) in child scope."""
+        if isinstance(target, ast.Name):
+            scope_data[target.id] = value
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            items = list(value)
+            if len(items) != len(target.elts):
+                raise ASTEvaluatorError("Comprehension unpacking mismatch")
+            for sub_target, sub_val in zip(target.elts, items, strict=True):
+                ASTEvaluator._bind_target(sub_target, sub_val, scope_data)
+
     def _eval_comprehension(
         self,
         elt: ast.AST,
@@ -540,28 +563,21 @@ class ASTEvaluator:
         context: SafeContext,
         result_type: type = list,
     ) -> Any:
-        """Evaluate list/set comprehension."""
+        """Evaluate list/set comprehension in an isolated child scope."""
         result: list[Any] | set[Any] = result_type() if result_type in (set,) else []
+        child_ctx = SafeContext(context._data.copy(), self._max_memory_mb)
 
-        def process_generator(gen_idx: int, current_values: list[Any]) -> None:
+        def process_generator(gen_idx: int) -> None:
             generator = generators[gen_idx]
-
-            # Evaluate iterable
-            iterable = self._eval_node(generator.iter, context)
+            iterable = self._eval_node(generator.iter, child_ctx)
 
             for item in iterable:
-                # Check if condition
-                if generator.ifs and not all(self._eval_node(if_, context) for if_ in generator.ifs):
+                self._bind_target(generator.target, item, child_ctx._data)
+                if generator.ifs and not all(self._eval_node(if_, child_ctx) for if_ in generator.ifs):
                     continue
 
-                # Bind the variable
-                target = generator.target
-                if isinstance(target, ast.Name):
-                    context._data[target.id] = item
-
                 if gen_idx == len(generators) - 1:
-                    # Last generator - produce element
-                    value = self._eval_node(elt, context)
+                    value = self._eval_node(elt, child_ctx)
                     if isinstance(result, set):
                         result.add(value)
                     else:
@@ -571,9 +587,9 @@ class ASTEvaluator:
                     if self._gas_used > self._gas_budget:
                         raise GasExceededError("Comprehension exceeded gas budget")
                 else:
-                    process_generator(gen_idx + 1, current_values + [item])
+                    process_generator(gen_idx + 1)
 
-        process_generator(0, [])
+        process_generator(0)
         return result
 
     def _eval_dict_comprehension(
@@ -583,24 +599,22 @@ class ASTEvaluator:
         generators: list[ast.comprehension],
         context: SafeContext,
     ) -> dict[Any, Any]:
-        """Evaluate dict comprehension."""
+        """Evaluate dict comprehension in an isolated child scope."""
         result = {}
+        child_ctx = SafeContext(context._data.copy(), self._max_memory_mb)
 
         def process_generator(gen_idx: int) -> None:
             generator = generators[gen_idx]
-            iterable = self._eval_node(generator.iter, context)
+            iterable = self._eval_node(generator.iter, child_ctx)
 
             for item in iterable:
-                if generator.ifs and not all(self._eval_node(if_, context) for if_ in generator.ifs):
+                self._bind_target(generator.target, item, child_ctx._data)
+                if generator.ifs and not all(self._eval_node(if_, child_ctx) for if_ in generator.ifs):
                     continue
 
-                target = generator.target
-                if isinstance(target, ast.Name):
-                    context._data[target.id] = item
-
                 if gen_idx == len(generators) - 1:
-                    k = self._eval_node(key_elt, context)
-                    v = self._eval_node(value_elt, context)
+                    k = self._eval_node(key_elt, child_ctx)
+                    v = self._eval_node(value_elt, child_ctx)
                     result[k] = v
                     self._consume_gas(1)
                     if self._gas_used > self._gas_budget:

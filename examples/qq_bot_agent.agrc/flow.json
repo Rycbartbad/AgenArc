@@ -36,14 +36,6 @@
       }
     },
     {
-      "id": "join",
-      "type": "Join",
-      "label": "合并数据",
-      "config": {
-        "strategy": "merge"
-      }
-    },
-    {
       "id": "send_reply",
       "type": "Plugin",
       "label": "发送回复",
@@ -74,7 +66,7 @@
     },
     {
       "source": "trigger",
-      "sourcePort": "message",
+      "sourcePort": "payload",
       "target": "user_history",
       "targetPort": "user"
     },
@@ -86,45 +78,37 @@
     },
     {
       "source": "trigger",
-      "target": "join"
-    },
-    {
-      "source": "llm_task",
-      "target": "join"
-    },
-    {
-      "source": "join",
-      "sourcePort": "trigger_user_id",
+      "sourcePort": "meta.user_id",
       "target": "send_reply",
       "targetPort": "user_id"
     },
     {
-      "source": "join",
-      "sourcePort": "trigger_message_type",
+      "source": "trigger",
+      "sourcePort": "meta.message_type",
       "target": "send_reply",
       "targetPort": "message_type"
     },
     {
-      "source": "join",
-      "sourcePort": "trigger_group_id",
+      "source": "trigger",
+      "sourcePort": "meta.group_id",
       "target": "send_reply",
       "targetPort": "group_id"
     },
     {
-      "source": "join",
-      "sourcePort": "llm_task_response",
+      "source": "llm_task",
+      "sourcePort": "message.content",
       "target": "send_reply",
       "targetPort": "message"
     },
     {
       "source": "llm_task",
-      "sourcePort": "response",
+      "sourcePort": "message.content",
       "target": "log_output",
       "targetPort": "data"
     },
     {
       "source": "llm_task",
-      "sourcePort": "response",
+      "sourcePort": "message",
       "target": "assistant_history",
       "targetPort": "assistant"
     },

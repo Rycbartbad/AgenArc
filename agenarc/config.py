@@ -48,6 +48,7 @@ class Config:
             env_overrides: Whether to apply environment variable overrides.
         """
         self._config: dict[str, Any] = {}
+        self._env_overrides: dict[str, dict[str, Any]] = {}
         if config_dict is not None:
             self._config = config_dict
         else:
@@ -81,9 +82,6 @@ class Config:
             except (yaml.YAMLError, OSError):
                 self._config = {}
 
-        # Environment variables override config file
-        self._apply_env_overrides()
-
     def _find_config_file(self) -> Path | None:
         """Find config.yaml in ~/.agenarc/ or project root."""
         # ~/.agenarc/config.yaml (preferred, user-level)
@@ -101,21 +99,33 @@ class Config:
 
     def _apply_env_overrides(self) -> None:
         """Apply environment variable overrides."""
-        # Generic provider pattern: AGENARC_{NAME}_API_KEY, AGENARC_{NAME}_BASE_URL, AGENARC_{NAME}_MODEL
+        # Generic provider pattern:
+        # AGENARC_{NAME}_API_KEY, AGENARC_{NAME}_BASE_URL, AGENARC_{NAME}_MODEL,
+        # AGENARC_{NAME}_MAX_TOKENS, AGENARC_{NAME}_THINKING, AGENARC_{NAME}_THINKING_EFFORT,
+        # AGENARC_{NAME}_THINKING_BUDGET, AGENARC_{NAME}_DIALECT
         _suffix_map = {
             "api_key": "api_key",
             "base_url": "base_url",
             "model": "default_model",
+            "max_tokens": "max_tokens",
+            "thinking": "thinking",
+            "thinking_effort": "thinking_effort",
+            "thinking_budget": "thinking_budget",
+            "dialect": "dialect",
         }
+        # Match longest suffix first so "thinking_effort" does not get shadowed by shorter suffixes
+        _ordered_suffixes = sorted(_suffix_map.items(), key=lambda item: len(item[0]), reverse=True)
         for var_name, val in os.environ.items():
             if var_name.startswith("AGENARC_"):
                 var_lower = var_name[len("AGENARC_") :].lower()
                 parts = var_lower.split("_")
-                for suffix, config_key in _suffix_map.items():
+                for suffix, config_key in _ordered_suffixes:
                     suffix_parts = suffix.split("_")
                     if len(parts) >= len(suffix_parts) and parts[-len(suffix_parts) :] == suffix_parts:
                         provider = "_".join(parts[: -len(suffix_parts)])
-                        self._config.setdefault(provider, {})[config_key] = val
+                        if provider:
+                            self._config.setdefault(provider, {})[config_key] = val
+                            self._env_overrides.setdefault(provider, {})[config_key] = val
                         break
 
         # General
@@ -180,27 +190,51 @@ class Config:
         Returns:
             Dict with api_key, base_url, and default_model
         """
+        env_provider = self._env_overrides.get(provider, {})
+
         # First check top-level provider config
         provider_config = self.get(f"providers.{provider}", {})
+        extra_keys = (
+            "temperature",
+            "default_temperature",
+            "max_tokens",
+            "thinking",
+            "thinking_effort",
+            "thinking_budget",
+            "dialect",
+            "extra_body",
+        )
         if provider_config:
-            return {
+            models = provider_config.get("models") or []
+            default_model = provider_config.get("default_model") or (models[0] if models else "")
+            result: dict[str, Any] = {
                 "api_key": provider_config.get("api_key"),
                 "base_url": provider_config.get("base_url"),
-                "default_model": (
-                    provider_config.get("default_model") or provider_config.get("models", [""])[0]
-                    if provider_config.get("models")
-                    else ""
-                ),
+                "default_model": default_model,
             }
+            for k in extra_keys:
+                if k in provider_config and provider_config[k] is not None:
+                    result[k] = provider_config[k]
+            for k, v in env_provider.items():
+                if v is not None:
+                    result[k] = v
+            return result
 
         # Fallback to legacy top-level config
         legacy_config = self.get(provider, {})
-        if legacy_config:
-            return {
+        if legacy_config or env_provider:
+            result = {
                 "api_key": legacy_config.get("api_key"),
                 "base_url": legacy_config.get("base_url"),
                 "default_model": legacy_config.get("default_model"),
             }
+            for k in extra_keys:
+                if k in legacy_config and legacy_config[k] is not None:
+                    result[k] = legacy_config[k]
+            for k, v in env_provider.items():
+                if v is not None:
+                    result[k] = v
+            return result
 
         return {"api_key": None, "base_url": None, "default_model": None}
 

@@ -1,7 +1,7 @@
 """Unit tests for graph/traversal.py."""
 
 from agenarc.graph.traversal import GraphTraversal
-from agenarc.protocol.schema import Edge, Graph, Node, NodeType
+from agenarc.protocol.schema import Edge, Graph, Node, NodeType, Port
 
 
 class TestGraphTraversal:
@@ -304,3 +304,78 @@ class TestFindLoopRegions:
         regions = traversal.find_loop_regions()
 
         assert isinstance(regions, dict)
+
+
+class TestPortDestructuringValidation:
+    """Tests for GraphTraversal.validate with dotted destructuring sourcePorts."""
+
+    def test_validates_destructured_object_and_any_ports(self):
+        nodes = [
+            Node(
+                id="trigger_1",
+                type=NodeType.TRIGGER,
+                label="Start",
+                outputs=[Port(name="payload", type="any"), Port(name="meta", type="object")],
+            ),
+            Node(
+                id="llm_1",
+                type=NodeType.LLM_TASK,
+                label="LLM",
+                inputs=[Port(name="messages", type="array")],
+                outputs=[
+                    Port(name="message", type="object"),
+                    Port(name="response", type="object"),
+                    Port(name="error", type="object"),
+                ],
+            ),
+            Node(
+                id="log_1",
+                type=NodeType.LOG,
+                label="Log",
+                inputs=[Port(name="message", type="any"), Port(name="data", type="any")],
+            ),
+        ]
+        edges = [
+            Edge(source="trigger_1", sourcePort="meta.user_id", target="llm_1", targetPort="messages"),
+            Edge(source="llm_1", sourcePort="message.content", target="log_1", targetPort="message"),
+            Edge(source="llm_1", sourcePort="response.usage.total_tokens", target="log_1", targetPort="data"),
+        ]
+        errors = GraphTraversal(Graph(version="1.0.0", nodes=nodes, edges=edges)).validate()
+        assert errors == []
+
+    def test_rejects_destructured_unknown_root_or_primitive_port(self):
+        nodes = [
+            Node(
+                id="llm_1",
+                type=NodeType.LLM_TASK,
+                label="LLM",
+                outputs=[Port(name="message", type="object")],
+            ),
+            Node(
+                id="log_1",
+                type=NodeType.LOG,
+                label="Log",
+                inputs=[Port(name="message", type="string")],
+                outputs=[Port(name="message", type="string")],
+            ),
+        ]
+        bad_root = GraphTraversal(
+            Graph(
+                version="1.0.0",
+                nodes=nodes,
+                edges=[Edge(source="llm_1", sourcePort="missing.content", target="log_1", targetPort="message")],
+            )
+        ).validate()
+        assert any("missing.content" in err for err in bad_root)
+
+        bad_primitive = GraphTraversal(
+            Graph(
+                version="1.0.0",
+                nodes=[
+                    nodes[1],
+                    Node(id="log_2", type=NodeType.LOG, label="L2", inputs=[Port(name="message", type="any")]),
+                ],
+                edges=[Edge(source="log_1", sourcePort="message.nested", target="log_2", targetPort="message")],
+            )
+        ).validate()
+        assert any("message.nested" in err for err in bad_primitive)

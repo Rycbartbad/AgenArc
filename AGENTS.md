@@ -29,11 +29,9 @@ If any fails → fix it FIRST. Do NOT push broken code.
 
 ## First Reads
 
-- `README.md` — project overview, features, quick start, CLI reference
-- `CLAUDE.md` — detailed architecture, data flow, all operator types, template system, plugin system
-- `ARCHITECTURE.md` — 570-line Chinese architecture spec with port definitions and AST safety details
-- `docs/agents.md` — 1966-line user-facing guide for creating `.agrc` agents (not AI-agent instructions)
-- `docs/plugins/README.md` — plugin development guide
+- `README.md` / `README.zh-CN.md` — project overview, features, quick start, CLI & SDK reference
+- `docs/en/agents.md` / `docs/zh/agents.md` — complete user-facing guides for creating `.agrc` agents
+- `docs/en/plugins.md` / `docs/zh/plugins.md` — plugin development guides
 
 ## Setup & Package
 
@@ -41,7 +39,7 @@ If any fails → fix it FIRST. Do NOT push broken code.
 - **Config loading order**: `~/.agenarc/config.yaml` (preferred) → project root `config.yaml` (legacy fallback)
 - **Two config formats**: legacy flat keys (`openai.api_key`) and `providers.{name}` nested format (`providers.deepseek.api_key`). `Config.get_provider_config()` checks `providers.{name}` first, then falls back to flat keys.
 - **Env vars override config**: `AGENARC_OPENAI_API_KEY`, `AGENARC_OPENAI_BASE_URL`, `AGENARC_OPENAI_MODEL`, `AGENARC_ANTHROPIC_API_KEY`, `AGENARC_ANTHROPIC_MODEL`, `AGENARC_CHECKPOINT_DIR`
-- **CLI version**: `0.6.0` (in `agenarc/__init__.py`)
+- **CLI version**: `0.7.1` (in `agenarc/__init__.py`)
 - **`.gitignore` includes**: `config.yaml`, `.env`, `CLAUDE.md`, `ARCHITECTURE.md`
 - **CI workflows**: `.github/workflows/ci.yml` (pytest + ruff + mypy on 3.11/3.12/3.13), `.github/workflows/publish.yml` (PyPI + GitHub Release with exe)
 - **Pre-commit hooks**: `.pre-commit-config.yaml` (ruff + ruff-format)
@@ -81,7 +79,7 @@ PYTHONIOENCODING=utf-8 python -m agenarc.cli run examples/my_first_agent.agrc --
 
 ### Run modes: `--mode sync | async | parallel` (default: async)
 
-### Tests (742 passed, ~62% coverage)
+### Tests (785+ passed)
 
 ```bash
 pytest tests/                                                      # All tests
@@ -89,7 +87,7 @@ pytest tests/ --cov=agenarc --cov-report=term-missing              # With covera
 pytest tests/unit/test_builtin_operators.py -v                     # Single file
 ```
 
-- `pytest.ini`: `asyncio_mode = auto` — all async test functions work automatically
+- `pyproject.toml` (`[tool.pytest.ini_options]`): `asyncio_mode = auto` — all async test functions work automatically
 - `DeprecationWarning` and `PendingDeprecationWarning` are suppressed in pytest
 - Tests: 25 unit test files in `tests/unit/`, 1 integration test in `tests/integration/`
 
@@ -98,22 +96,12 @@ pytest tests/unit/test_builtin_operators.py -v                     # Single file
 ### Core Data Flow
 Node outputs stored in context as `nodes.{node_id}.{port_name}`. Downstream nodes read via edge's `sourcePort`.
 
-### BUILTIN_OPERATORS Registry (agenarc/operators/builtin.py:795)
+### OperatorRegistry (agenarc/operators/registry.py) & BUILTIN_OPERATORS (agenarc/operators/builtin.py)
 ```python
-BUILTIN_OPERATORS: Dict[str, type] = {
-    "Trigger": TriggerOperator,       # in builtin.py
-    "Memory_I/O": Memory_IO_Operator, # in builtin.py
-    "Script_Node": ...,               # in builtin.py
-    "Log": ...,                       # in builtin.py
-    "Prompt_Builder": ...,            # in builtin.py — NOT a separate file
-    "Context_Set": ...,
-    "Context_Get": ...,
-    "Join": None,                     # Loaded from join.py on import
-    "Router": None,                   # Loaded from router.py on import
-    "LLM_Task": None,                 # Loaded from llm.py on import
-}
+from agenarc.operators.registry import get_default_registry
+registry = get_default_registry()
 ```
-Key: `None` entries get populated by auto-registration functions called at module import time. `Asset_Reader`, `Asset_Writer`, `Runtime_Reload` are registered similarly from `evolution.py`.
+Key: `OperatorRegistry` explicitly registers all built-in operators (`Trigger`, `Memory_I/O`, `Script_Node`, `Log`, `Prompt_Builder`, `Context_Set`, `Context_Get`, `Join`, `Router`, `LLM_Task`, `SubGraph`, `Asset_Reader`, `Asset_Writer`, `Runtime_Reload`) without placeholder `None` entries. `ExecutionEngine.register_default_operators()` and `AgentRuntime` register them automatically; `BUILTIN_OPERATORS` remains as a backward-compatible dict view.
 
 ### NodeType is a string Enum
 Both `NodeType.TRIGGER` and the string `"Trigger"` work. But in JSON flow.json, always use the string value.
@@ -138,9 +126,9 @@ Two `Prompt_Builder` nodes with same `config.history` key enable multi-turn conv
 - `user` and `assistant` input ports are **mutually exclusive** — alternation enforced
 
 ### Script_Node Trust Levels
-- `locked`: Expressions only (via AST evaluator with gas limits)
-- `trusted`: Safe statements with restricted builtins
-- `developer` (**default**): **Unrestricted** — has `__builtins__`, imports `os`, `websockets`, `socket`, `struct`, `base64`, `json`, `urllib`. Full Python access.
+- `locked`: Expressions only (via AST evaluator with gas & memory limits)
+- `trusted` (**default**): Safe statements with AST pre-check (no imports or dunder escapes) and restricted builtins/context proxy
+- `developer`: **Unrestricted** — has `__builtins__`, imports `os`, `websockets`, `socket`, `struct`, `base64`, `json`, `urllib`. Full Python access (must be explicitly configured).
 
 ### Memory_I/O Features
 - Modes: `read` | `write` | `delete`
@@ -211,7 +199,10 @@ In `manifest.json` permissions:
 
 | What | Where |
 |------|-------|
-| CLI entry | `agenarc/cli/__main__.py` (~280 lines, dispatches to `commands/` subpackage) |
+| Public SDK / Runtime | `agenarc/runtime.py` (`AgentRuntime`), `agenarc/__init__.py` |
+| Lifecycle Hooks | `agenarc/engine/hooks.py` (`ExecutionHook`) |
+| Operator Registry | `agenarc/operators/registry.py` (`OperatorRegistry`) |
+| CLI entry | `agenarc/cli/__main__.py` (~150 lines, dispatches to `commands/` subpackage) |
 | CLI commands | `agenarc/cli/commands/` (run, shell, serve, validate, info, pack, visualize, init) |
 | All operators builtin | `agenarc/operators/builtin.py` (Trigger, Memory_I/O, Script_Node, Log, Prompt_Builder, Context_Set, Context_Get) |
 | Evolution operators | `agenarc/operators/evolution.py` (Asset_Reader, Asset_Writer, Runtime_Reload) |
@@ -221,5 +212,5 @@ In `manifest.json` permissions:
 | AST evaluator | `agenarc/engine/evaluator.py` |
 | Executor | `agenarc/engine/executor.py` |
 | Examples | `examples/*.agrc/` (directories: euchea, my_first_agent, qq_bot) |
-| User guide | `docs/agents.md` (1966 lines, in Chinese) |
+| User guides | `docs/en/agents.md` (English), `docs/zh/agents.md` (Chinese) |
 | PyInstaller spec | `AgenArc.spec` (standalone exe build) |

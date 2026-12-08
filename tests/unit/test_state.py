@@ -356,3 +356,60 @@ class TestExecutionContext:
 
         ctx.restore_snapshot(snapshot)
         assert ctx.get("key") == "value"
+
+
+class TestPortDestructuringResolution:
+    """Tests for dotted port destructuring via StateManager.resolve_output_value."""
+
+    def test_assistant_message_virtual_and_nested_subfields(self):
+        sm = StateManager()
+        sm.initialize("exec1", "graph1")
+        sm.store_output(
+            "llm_1",
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "thinking answer",
+                    "reasoning_content": "step by step",
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
+                },
+                "response": {"content": "thinking answer", "usage": {"total_tokens": 42}},
+            },
+        )
+
+        val, seq = sm.resolve_output_value("llm_1", "message.content")
+        assert val == "thinking answer" and seq > 0
+        assert sm.resolve_output_value("llm_1", "message.reasoning")[0] == "step by step"
+        assert sm.resolve_output_value("llm_1", "message.has_tool_calls")[0] is True
+        assert sm.resolve_output_value("llm_1", "message.tool_calls.0.function.name")[0] == "search"
+        assert sm.resolve_output_value("llm_1", "response.usage.total_tokens")[0] == 42
+
+        # When assistant message omits tool_calls and reasoning_content, virtual helpers give clean defaults
+        sm.store_output("llm_2", {"message": {"role": "assistant", "content": "plain"}})
+        assert sm.resolve_output_value("llm_2", "message.has_tool_calls")[0] is False
+        assert sm.resolve_output_value("llm_2", "message.tool_calls")[0] == []
+        assert sm.resolve_output_value("llm_2", "message.reasoning")[0] == ""
+
+    def test_trigger_meta_and_subgraph_exact_port_precedence(self):
+        sm = StateManager()
+        sm.initialize("exec1", "graph1")
+        sm.store_output(
+            "trigger_1",
+            {"payload": "hi", "meta": {"user_id": 1001, "group_id": 0, "source": "qq"}},
+        )
+        assert sm.resolve_output_value("trigger_1", "meta.user_id")[0] == 1001
+        assert sm.resolve_output_value("trigger_1", "meta.group_id")[0] == 0
+        assert sm.resolve_output_value("trigger_1", "meta.source")[0] == "qq"
+        assert sm.resolve_output_value("trigger_1", "missing.field") == (None, 0)
+
+        # SubGraph flattened dotted port names must match exactly before falling back to destructuring
+        sm.store_output(
+            "sg_1",
+            {
+                "child_llm.message": {"role": "assistant", "content": "nested"},
+                "child_llm.content": "exact-leaf",
+            },
+        )
+        assert sm.resolve_output_value("sg_1", "child_llm.content")[0] == "exact-leaf"
+        assert sm.resolve_output_value("sg_1", "child_llm.message.content")[0] == "nested"
+        assert sm.resolve_output_value("sg_1", "child_llm.message.has_tool_calls")[0] is False

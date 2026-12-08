@@ -10,11 +10,10 @@ from typing import Any
 
 from agenarc.engine.executor import ExecutionEngine, ExecutionMode
 from agenarc.engine.state import StateManager
-from agenarc.operators.builtin import BUILTIN_OPERATORS
-from agenarc.plugins.manager import PluginManager
 from agenarc.protocol.loader import LoaderError
+from agenarc.runtime import AgentRuntime, parse_execution_mode
 
-from . import _install_bundle_plugins, _resolve_bundle_path, print_error
+from . import print_error
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +21,15 @@ logger = logging.getLogger(__name__)
 class InteractiveREPL:
     """Interactive REPL for AgenArc agent execution with session persistence."""
 
-    def __init__(self, engine: ExecutionEngine, protocol_path: Path, verbose: bool = False, show_logs: bool = False):
+    def __init__(
+        self,
+        engine: ExecutionEngine,
+        protocol_path: Path,
+        verbose: bool = False,
+        show_logs: bool = False,
+        mode: str | ExecutionMode = ExecutionMode.ASYNC,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ):
         self.engine = engine
         self.protocol_path = protocol_path
         self.verbose = verbose
@@ -31,7 +38,8 @@ class InteractiveREPL:
         self._history: list[str] = []
         self._session_state: StateManager | None = None  # Session-persistent StateManager
         self._session_initialized = False  # Flag: has Trigger run this session
-        self._exec_mode: ExecutionMode = ExecutionMode.ASYNC  # Default execution mode
+        self._exec_mode: ExecutionMode = parse_execution_mode(mode)
+        self._loop = loop
 
     def _print_banner(self) -> None:
         """Print REPL banner."""
@@ -157,7 +165,10 @@ class InteractiveREPL:
             # Trigger reads from context.payload
             self.engine._state.set_global("payload", payload)
 
-            result = asyncio.run(self.engine.execute({}, exec_mode))
+            if self._loop is not None and not self._loop.is_closed():
+                result = self._loop.run_until_complete(self.engine.execute({}, exec_mode))
+            else:
+                result = asyncio.run(self.engine.execute({}, exec_mode))
             return result.final_outputs, None, result.node_results
         except Exception as e:
             return None, str(e), None
@@ -240,27 +251,9 @@ def command_shell(file: Path, mode: str = "async", verbose: bool = False, show_l
     Returns:
         Exit code
     """
-    # Resolve bundle path
-    protocol_path = _resolve_bundle_path(file)
-
-    # Determine bundle path
-    bundle_path = None
-    if protocol_path.is_dir():
-        bundle_path = protocol_path
-        _install_bundle_plugins(bundle_path, verbose)
-
-    # Create engine
-    plugin_manager = PluginManager(bundle_paths=[bundle_path] if bundle_path else [])
-    engine = ExecutionEngine(plugin_manager=plugin_manager)
-
-    # Register built-in operators
-    for node_type, operator_class in BUILTIN_OPERATORS.items():
-        if operator_class is not None:
-            engine.register_builtin_operator(node_type, operator_class)
-
-    # Load protocol
+    runtime = AgentRuntime(source=file, mode=mode, verbose=verbose)
     try:
-        engine.load_protocol(protocol_path)
+        runtime.prepare_sync()
     except LoaderError as e:
         print_error(f"Failed to load protocol: {e}")
         return 1
@@ -268,13 +261,25 @@ def command_shell(file: Path, mode: str = "async", verbose: bool = False, show_l
         print_error(f"Invalid protocol: {e}")
         return 1
 
-    # Set bundle path for VFS resolution and embedded plugin discovery
-    if bundle_path:
-        engine.set_bundle_path(bundle_path)
-
-    # Start interactive shell
-    repl = InteractiveREPL(engine=engine, protocol_path=protocol_path, verbose=verbose, show_logs=show_logs)
-
-    repl.run()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        engine = loop.run_until_complete(runtime.initialize())
+        assert runtime.protocol_path is not None
+        repl = InteractiveREPL(
+            engine=engine,
+            protocol_path=runtime.protocol_path,
+            verbose=verbose,
+            show_logs=show_logs,
+            mode=mode,
+            loop=loop,
+        )
+        repl.run()
+    finally:
+        try:
+            loop.run_until_complete(runtime.close())
+        finally:
+            if not loop.is_closed():
+                loop.close()
 
     return 0

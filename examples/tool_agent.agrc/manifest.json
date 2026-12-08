@@ -1,0 +1,10 @@
+{
+  "name": "tool_agent",
+  "version": "1.0.0",
+  "entry": "flow.json",
+  "description": "Explicit graph-orchestrated tool-calling Agent with thinking control",
+  "permissions": {
+    "autonomy_level": "level_0"
+  },
+  "hot_reload": true
+}

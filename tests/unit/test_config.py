@@ -234,3 +234,76 @@ class TestGetConfigFunction:
 
         config = get_config()
         assert config is get_config()
+
+    def test_providers_default_model_without_models_list(self):
+        """get_provider_config returns default_model even when 'models' list is absent."""
+        from agenarc.config import Config
+
+        cfg = Config(
+            config_dict={
+                "providers": {
+                    "deepseek": {
+                        "api_key": "sk-ds",
+                        "base_url": "https://api.deepseek.com",
+                        "default_model": "deepseek-chat",
+                    }
+                }
+            },
+            env_overrides=False,
+        )
+        ds = cfg.get_provider_config("deepseek")
+        assert ds["api_key"] == "sk-ds"
+        assert ds["default_model"] == "deepseek-chat"
+
+    def test_env_overrides_providers_nested_config(self):
+        """AGENARC_{PROVIDER}_API_KEY must override providers.{provider} in config.yaml."""
+        from agenarc.config import Config
+
+        with patch.dict(os.environ, {"AGENARC_DEEPSEEK_API_KEY": "env-ds-key"}):
+            cfg = Config(
+                config_dict={
+                    "providers": {
+                        "deepseek": {
+                            "api_key": "yaml-ds-key",
+                            "base_url": "https://api.deepseek.com",
+                            "default_model": "deepseek-chat",
+                        }
+                    }
+                },
+                env_overrides=True,
+            )
+            ds = cfg.get_provider_config("deepseek")
+            assert ds["api_key"] == "env-ds-key"
+            assert ds["default_model"] == "deepseek-chat"
+
+    def test_env_overrides_thinking_and_max_tokens(self):
+        """AGENARC_{PROVIDER}_THINKING, _THINKING_EFFORT, _THINKING_BUDGET, _MAX_TOKENS apply cleanly."""
+        from agenarc.config import Config
+
+        with patch.dict(
+            os.environ,
+            {
+                "AGENARC_DEEPSEEK_THINKING": "on",
+                "AGENARC_OPENAI_THINKING_EFFORT": "high",
+                "AGENARC_ANTHROPIC_THINKING_BUDGET": "16384",
+                "AGENARC_ANTHROPIC_MAX_TOKENS": "32768",
+            },
+        ):
+            cfg = Config(
+                config_dict={
+                    "providers": {
+                        "deepseek": {
+                            "api_key": "k1",
+                            "base_url": "https://api.deepseek.com",
+                            "default_model": "deepseek-chat",
+                        },
+                        "openai": {"api_key": "k2", "base_url": "https://api.openai.com/v1", "default_model": "o3"},
+                        "anthropic": {"api_key": "k3", "default_model": "claude-sonnet-4-20250514"},
+                    }
+                },
+                env_overrides=True,
+            )
+            assert cfg.get_provider_config("deepseek")["thinking"] == "on"
+            assert cfg.get_provider_config("openai")["thinking_effort"] == "high"
+            assert cfg.get_provider_config("anthropic")["thinking_budget"] == "16384"
+            assert cfg.get_provider_config("anthropic")["max_tokens"] == "32768"

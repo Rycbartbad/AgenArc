@@ -12,6 +12,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from agenarc.operators.operator import IOperator
+from agenarc.protocol.schema import Port
+
 logger = logging.getLogger(__name__)
 
 
@@ -190,11 +193,11 @@ class CppPluginLoader:
         return False
 
 
-class CppOperatorWrapper:
+class CppOperatorWrapper(IOperator):
     """
     Wrapper for C++ operators loaded via ctypes.
 
-    Provides a Python interface to C++ operator implementations.
+    Provides an IOperator-compatible Python interface to C++ operator implementations.
     """
 
     def __init__(
@@ -209,6 +212,35 @@ class CppOperatorWrapper:
         self._operator_ptr = operator_ptr
         self._symbol_name = symbol_name
         self._destroyed = False
+
+    @property
+    def name(self) -> str:
+        return f"cpp.{self._symbol_name}"
+
+    def get_input_ports(self) -> list[Port]:
+        return [Port(name="input", type="any", description="Input payload", default=None)]
+
+    def get_output_ports(self) -> list[Port]:
+        return [Port(name="result", type="any", description="C++ execution result")]
+
+    async def execute(self, inputs: dict[str, Any], context: Any) -> dict[str, Any]:
+        """Execute C++ operator via '<symbol>_execute(ptr, json_inputs)' C ABI."""
+        if self._destroyed:
+            raise RuntimeError("Operator has been destroyed")
+
+        full_name = f"{self._symbol_name}_execute"
+        if not hasattr(self._library, full_name):
+            raise AttributeError(f"Method not found: execute ({full_name})")
+
+        method = getattr(self._library, full_name)
+        method.restype = ctypes.c_char_p
+        payload = json.dumps(inputs).encode("utf-8")
+        raw_res = method(self._operator_ptr, payload)
+        if not raw_res:
+            return {"result": None}
+        decoded = raw_res.decode("utf-8") if isinstance(raw_res, bytes) else str(raw_res)
+        parsed = json.loads(decoded)
+        return parsed if isinstance(parsed, dict) else {"result": parsed}
 
     def call_method(self, method_name: str, *args) -> Any:
         """
