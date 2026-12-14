@@ -444,10 +444,14 @@ def _analyze_stmt_block(
                     if added:
                         _merge_unique_keys(var_dicts.setdefault(name, []), added)
                         assigned_targets[name] = "dict"
-                elif method == "setdefault" and call.args:
-                    if isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
-                        _merge_unique_keys(var_dicts.setdefault(name, []), [call.args[0].value])
-                        assigned_targets[name] = "dict"
+                elif (
+                    method == "setdefault"
+                    and call.args
+                    and isinstance(call.args[0], ast.Constant)
+                    and isinstance(call.args[0].value, str)
+                ):
+                    _merge_unique_keys(var_dicts.setdefault(name, []), [call.args[0].value])
+                    assigned_targets[name] = "dict"
             continue
 
         if isinstance(stmt, ast.If):
