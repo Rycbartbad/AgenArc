@@ -56,7 +56,8 @@ def _read_key_win32(last_size: tuple[int, int] | None = None) -> tuple[str, str]
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.windll.kernel32
+    ctypes_mod: Any = ctypes
+    kernel32 = ctypes_mod.windll.kernel32
     STD_INPUT_HANDLE = -10
     h_in = kernel32.GetStdHandle(STD_INPUT_HANDLE)
     if not h_in or h_in == ctypes.c_void_p(-1).value:
@@ -235,16 +236,18 @@ def _read_key(last_size: tuple[int, int] | None = None) -> tuple[str, str]:
 
         import msvcrt
 
+        msvcrt_mod: Any = msvcrt
+
         if last_size is not None:
-            while not msvcrt.kbhit():
+            while not msvcrt_mod.kbhit():
                 cur = shutil.get_terminal_size(fallback=(80, 24))
                 if (cur.columns, cur.lines) != last_size:
                     return ("RESIZE", "")
                 time.sleep(0.06)
 
-        ch = msvcrt.getwch()
+        ch = msvcrt_mod.getwch()
         if ch in ("\x00", "\xe0"):
-            code = msvcrt.getwch()
+            code = msvcrt_mod.getwch()
             mapping = {
                 "H": "UP",
                 "P": "DOWN",
@@ -400,9 +403,11 @@ def _get_rows_available_below() -> int:
                     ("dwMaximumWindowSize", _COORD),
                 ]
 
-            handle = ctypes.windll.kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            ctypes_mod: Any = ctypes
+            kernel32 = ctypes_mod.windll.kernel32
+            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
             info = _CSBI()
-            if ctypes.windll.kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+            if kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
                 avail = int(info.srWindow.Bottom - info.dwCursorPosition.Y) + 1
                 if avail > 0:
                     return avail
