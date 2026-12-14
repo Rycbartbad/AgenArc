@@ -4,7 +4,7 @@
 import sys
 from pathlib import Path
 
-_root = Path(__file__).parent
+_root = Path(globals().get("SPECPATH", ".")).resolve()
 
 a = Analysis(
     ['agenarc/cli/__main__.py'],
@@ -14,19 +14,26 @@ a = Analysis(
         # Visualization static files
         ('agenarc/visualization/static/*', 'agenarc/visualization/static'),
         ('agenarc/visualization/static/js/*', 'agenarc/visualization/static/js'),
-        # Example agents (for agenarc init)
-        ('examples/my_first_agent.agrc', 'examples/my_first_agent.agrc'),
+        # Example agent bundle
+        ('examples/pi.agrc', 'examples/pi.agrc'),
     ],
     hiddenimports=[
         'agenarc.runtime',
+        'agenarc.engine.ast_evaluator',
         'agenarc.engine.executor',
         'agenarc.engine.hooks',
+        'agenarc.engine.memory_store',
         'agenarc.engine.state',
         'agenarc.engine.evaluator',
         'agenarc.engine.template_resolver',
         'agenarc.engine.trace',
         'agenarc.operators.builtin',
+        'agenarc.operators.context_io',
+        'agenarc.operators.display',
+        'agenarc.operators.message_filter',
         'agenarc.operators.registry',
+        'agenarc.operators.schema_export',
+        'agenarc.operators.string_op',
         'agenarc.operators.subgraph',
         'agenarc.operators.llm',
         'agenarc.operators.tool_schema',
@@ -35,7 +42,9 @@ a = Analysis(
         'agenarc.operators.evolution',
         'agenarc.operators.prompt_builder',
         'agenarc.operators.operator',
+        'agenarc.protocol.display',
         'agenarc.protocol.loader',
+        'agenarc.protocol.manifest',
         'agenarc.protocol.schema',
         'agenarc.graph.traversal',
         'agenarc.vfs.filesystem',
@@ -59,8 +68,12 @@ a = Analysis(
         'agenarc.cli.commands.pack',
         'agenarc.cli.commands.visualize',
         'agenarc.cli.commands.init',
+        'agenarc.cli.commands.models',
         'agenarc.cli.commands.new',
         'agenarc.cli.commands.__init__',
+        'agenarc.cli.markdown_render',
+        'agenarc.cli.style',
+        'agenarc.cli.tui_input',
         'agenarc.config',
         # External deps that might be missed
         'openai',
