@@ -5,11 +5,10 @@ import pytest
 from agenarc.engine.state import StateManager
 from agenarc.operators.builtin import (
     BUILTIN_OPERATORS,
-    Context_Get_Operator,
-    Context_Set_Operator,
+    Context_Operator,
     Log_Node_Operator,
-    Memory_IO_Operator,
     Script_Node_Operator,
+    Storage_Operator,
     TriggerOperator,
     get_builtin_operator,
 )
@@ -64,7 +63,7 @@ class TestTriggerOperator:
 
         assert result["payload"] == {"key": "value"}
         assert result["meta"]["source"] == "manual"
-        assert result["meta"]["group_id"] == 0
+        assert "group_id" not in result["meta"]
         assert result["meta"]["raw"] == {"key": "value"}
 
     @pytest.mark.asyncio
@@ -101,38 +100,36 @@ class TestTriggerOperator:
         assert result["meta"]["source"] == "manual"
 
 
-class TestMemory_IO_Operator:
-    """Tests for Memory_IO_Operator."""
+class TestStorage_Operator:
+    """Tests for Storage_Operator."""
 
     def test_name(self):
         """Test operator name."""
-        op = Memory_IO_Operator()
-        assert op.name == "builtin.memory_io"
+        op = Storage_Operator()
+        assert op.name == "builtin.storage"
 
     def test_input_ports(self):
         """Test operator input ports."""
-        op = Memory_IO_Operator()
+        op = Storage_Operator()
         ports = op.get_input_ports()
-        assert len(ports) == 2
+        assert len(ports) == 3
         port_names = {p.name for p in ports}
-        assert "key" in port_names
-        assert "value" in port_names
+        assert port_names == {"key", "value", "default"}
 
     def test_output_ports(self):
         """Test operator output ports."""
-        op = Memory_IO_Operator()
+        op = Storage_Operator()
         ports = op.get_output_ports()
         assert len(ports) == 2
         port_names = {p.name for p in ports}
-        assert "value" in port_names
-        assert "success" in port_names
+        assert port_names == {"value", "success"}
 
     @pytest.mark.asyncio
     async def test_write(self):
-        """Test memory write operation."""
-        op = Memory_IO_Operator()
+        """Test storage write operation (ephemeral scope)."""
+        op = Storage_Operator()
         ctx = create_context()
-        ctx.set("_memory_mode", "write")
+        ctx.set("_node_config", {"mode": "write", "scope": "ephemeral"})
 
         result = await op.execute({"key": "test_key", "value": "test_value"}, ctx)
 
@@ -141,13 +138,13 @@ class TestMemory_IO_Operator:
 
     @pytest.mark.asyncio
     async def test_read(self):
-        """Test memory read operation."""
-        op = Memory_IO_Operator()
+        """Test storage read operation."""
+        op = Storage_Operator()
         ctx = create_context()
-        ctx.set("_memory_mode", "write")
+        ctx.set("_node_config", {"mode": "write", "scope": "ephemeral"})
         await op.execute({"key": "read_key", "value": "read_value"}, ctx)
 
-        ctx.set("_memory_mode", "read")
+        ctx.set("_node_config", {"mode": "read", "scope": "ephemeral"})
         result = await op.execute({"key": "read_key"}, ctx)
 
         assert result["success"] is True
@@ -156,24 +153,24 @@ class TestMemory_IO_Operator:
     @pytest.mark.asyncio
     async def test_read_missing_key(self):
         """Test reading non-existent key."""
-        op = Memory_IO_Operator()
+        op = Storage_Operator()
         ctx = create_context()
-        ctx.set("_memory_mode", "read")
+        ctx.set("_node_config", {"mode": "read", "scope": "ephemeral"})
 
-        result = await op.execute({"key": "nonexistent"}, ctx)
+        result = await op.execute({"key": "nonexistent", "default": "fallback"}, ctx)
 
         assert result["success"] is False
-        assert result["value"] is None
+        assert result["value"] == "fallback"
 
     @pytest.mark.asyncio
     async def test_delete(self):
-        """Test memory delete operation."""
-        op = Memory_IO_Operator()
+        """Test storage delete operation."""
+        op = Storage_Operator()
         ctx = create_context()
-        ctx.set("_memory_mode", "write")
+        ctx.set("_node_config", {"mode": "write", "scope": "ephemeral"})
         await op.execute({"key": "delete_key", "value": "to_delete"}, ctx)
 
-        ctx.set("_memory_mode", "delete")
+        ctx.set("_node_config", {"mode": "delete", "scope": "ephemeral"})
         result = await op.execute({"key": "delete_key"}, ctx)
 
         assert result["success"] is True
@@ -181,12 +178,62 @@ class TestMemory_IO_Operator:
     @pytest.mark.asyncio
     async def test_missing_key(self):
         """Test operation without key."""
-        op = Memory_IO_Operator()
+        op = Storage_Operator()
         ctx = create_context()
+        ctx.set("_node_config", {"mode": "read", "scope": "ephemeral"})
 
         result = await op.execute({}, ctx)
 
         assert result["success"] is False
+
+
+class TestContext_Operator:
+    """Tests for Context_Operator."""
+
+    def test_name(self):
+        """Test operator name."""
+        op = Context_Operator()
+        assert op.name == "builtin.context"
+
+    def test_input_ports(self):
+        """Test operator input ports."""
+        op = Context_Operator()
+        ports = op.get_input_ports()
+        assert len(ports) == 3
+        port_names = {p.name for p in ports}
+        assert port_names == {"key", "value", "default"}
+
+    def test_output_ports(self):
+        """Test operator output ports."""
+        op = Context_Operator()
+        ports = op.get_output_ports()
+        assert len(ports) == 2
+        port_names = {p.name for p in ports}
+        assert port_names == {"value", "success"}
+
+    @pytest.mark.asyncio
+    async def test_write_and_read(self):
+        """Test setting and reading value in context."""
+        op = Context_Operator()
+        ctx = create_context()
+        ctx.set("_node_config", {"mode": "write"})
+
+        write_res = await op.execute({"key": "test_key", "value": "test_value"}, ctx)
+        assert write_res == {"value": "test_value", "success": True}
+
+        ctx.set("_node_config", {"mode": "read"})
+        read_res = await op.execute({"key": "test_key"}, ctx)
+        assert read_res == {"value": "test_value", "success": True}
+
+    @pytest.mark.asyncio
+    async def test_read_with_default(self):
+        """Test reading missing key returns default and success=False."""
+        op = Context_Operator()
+        ctx = create_context()
+        ctx.set("_node_config", {"mode": "read"})
+
+        result = await op.execute({"key": "nonexistent", "default": "default_val"}, ctx)
+        assert result == {"value": "default_val", "success": False}
 
 
 class TestLog_Node_Operator:
@@ -227,114 +274,12 @@ class TestLog_Node_Operator:
         assert result["data"] == {"key": "value"}
 
 
-class TestContext_Set_Operator:
-    """Tests for Context_Set_Operator."""
-
-    def test_name(self):
-        """Test operator name."""
-        op = Context_Set_Operator()
-        assert op.name == "builtin.context_set"
-
-    def test_input_ports(self):
-        """Test operator input ports."""
-        op = Context_Set_Operator()
-        ports = op.get_input_ports()
-        assert len(ports) == 2
-        port_names = {p.name for p in ports}
-        assert "key" in port_names
-        assert "value" in port_names
-
-    def test_output_ports(self):
-        """Test operator output ports."""
-        op = Context_Set_Operator()
-        ports = op.get_output_ports()
-        assert len(ports) == 1
-        assert ports[0].name == "success"
-
-    @pytest.mark.asyncio
-    async def test_set_value(self):
-        """Test setting value in context."""
-        op = Context_Set_Operator()
-        ctx = create_context()
-
-        result = await op.execute({"key": "test_key", "value": "test_value"}, ctx)
-
-        assert result["success"] is True
-        assert ctx.get("test_key") == "test_value"
-
-    @pytest.mark.asyncio
-    async def test_set_without_key(self):
-        """Test set operation without key."""
-        op = Context_Set_Operator()
-        ctx = create_context()
-
-        result = await op.execute({"value": "some_value"}, ctx)
-
-        assert result["success"] is False
-
-
-class TestContext_Get_Operator:
-    """Tests for Context_Get_Operator."""
-
-    def test_name(self):
-        """Test operator name."""
-        op = Context_Get_Operator()
-        assert op.name == "builtin.context_get"
-
-    def test_input_ports(self):
-        """Test operator input ports."""
-        op = Context_Get_Operator()
-        ports = op.get_input_ports()
-        assert len(ports) == 2
-        port_names = {p.name for p in ports}
-        assert "key" in port_names
-        assert "default" in port_names
-
-    def test_output_ports(self):
-        """Test operator output ports."""
-        op = Context_Get_Operator()
-        ports = op.get_output_ports()
-        assert len(ports) == 1
-        assert ports[0].name == "value"
-
-    @pytest.mark.asyncio
-    async def test_get_value(self):
-        """Test getting value from context."""
-        op = Context_Get_Operator()
-        ctx = create_context()
-        ctx.set("get_key", "get_value")
-
-        result = await op.execute({"key": "get_key"}, ctx)
-
-        assert result["value"] == "get_value"
-
-    @pytest.mark.asyncio
-    async def test_get_with_default(self):
-        """Test getting with default value."""
-        op = Context_Get_Operator()
-        ctx = create_context()
-
-        result = await op.execute({"key": "nonexistent", "default": "default_val"}, ctx)
-
-        assert result["value"] == "default_val"
-
-    @pytest.mark.asyncio
-    async def test_get_without_key(self):
-        """Test get without key returns None."""
-        op = Context_Get_Operator()
-        ctx = create_context()
-
-        result = await op.execute({}, ctx)
-
-        assert result["value"] is None
-
-
 class TestBuiltinOperatorsRegistry:
     """Tests for built-in operators registry."""
 
     def test_registry_contains_expected_operators(self):
         """Test registry contains expected operators."""
-        expected = ["Trigger", "Memory_I/O", "Script_Node", "Log", "Context_Set", "Context_Get"]
+        expected = ["Trigger", "Storage", "Context", "Script_Node", "Log"]
         for op_type in expected:
             assert op_type in BUILTIN_OPERATORS
 

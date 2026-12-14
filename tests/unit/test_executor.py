@@ -1051,7 +1051,7 @@ class TestP0ExecutorFixes:
     @pytest.mark.asyncio
     async def test_output_to_context_and_global_error_node(self):
         """output_to_context stores outputs into global context and errorNode runs on unhandled failure."""
-        from agenarc.operators.builtin import Context_Set_Operator, TriggerOperator
+        from agenarc.operators.builtin import TriggerOperator
         from agenarc.operators.operator import IOperator
         from agenarc.protocol.schema import Port
 
@@ -1087,7 +1087,9 @@ class TestP0ExecutorFixes:
                 captured_err["msg"] = context.get("_error_message")
                 return {"handled": True}
 
-        # 1. Test output_to_context end-to-end
+        # 1. Test Context write end-to-end
+        from agenarc.operators.builtin import Context_Operator
+
         ok_data = {
             "version": "1.0.0",
             "nodes": [
@@ -1096,18 +1098,25 @@ class TestP0ExecutorFixes:
                     "type": "Trigger",
                     "label": "Start",
                     "outputs": [{"name": "payload", "type": "any"}],
-                    "config": {"output_to_context": {"saved_payload": {"ref": "outputs.payload"}}},
-                }
+                },
+                {
+                    "id": "ctx_w",
+                    "type": "Context",
+                    "label": "Save Payload",
+                    "config": {"mode": "write", "key": "saved_payload"},
+                },
             ],
-            "edges": [],
+            "edges": [
+                {"source": "t", "sourcePort": "payload", "target": "ctx_w", "targetPort": "value"},
+            ],
         }
         engine = ExecutionEngine(enable_checkpoint=False)
         engine.register_builtin_operator("Trigger", TriggerOperator)
-        engine.register_builtin_operator("Context_Set", Context_Set_Operator)
+        engine.register_builtin_operator("Context", Context_Operator)
         engine.load_protocol(ok_data)
         res = await engine.execute({"payload": "hello-ctx"})
         assert res.status == "success"
-        assert engine.state.get_global("saved_payload") == "hello-ctx"
+        assert engine.state.get_ctx("saved_payload") == "hello-ctx"
 
         # 2. Test global errorNode
         err_data = {
@@ -1133,14 +1142,17 @@ class TestP0ExecutorFixes:
 
         manifest = {
             "name": "sec_test",
-            "permissions": {"prompts": "r--", "scripts": "rw-", "autonomy_level": "level_2"},
-            "immutable_nodes": ["agrc://prompts/system.pt"],
+            "permissions": {"prompts": "r--", "scripts": "rw-"},
+            "security": {
+                "autonomy_level": "level_2",
+                "immutable_paths": ["agrc://prompts/system.pt"],
+            },
         }
         (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         engine = ExecutionEngine()
         engine.load_manifest(tmp_path)
         assert engine._permissions.to_vfs_permissions() == {"prompts": "r--", "scripts": "rw-"}
-        assert engine._immutable_nodes == ["agrc://prompts/system.pt"]
+        assert engine._immutable_paths == ["agrc://prompts/system.pt"]
 
     @pytest.mark.asyncio
     async def test_resolve_destructured_port_paths(self):
@@ -1200,7 +1212,7 @@ class TestP0ExecutorFixes:
                 {"source": "t", "sourcePort": "payload", "target": "llm", "targetPort": "messages"},
                 {"source": "llm", "sourcePort": "message.content", "target": "sink", "targetPort": "content"},
                 {"source": "t", "sourcePort": "meta.group_id", "target": "sink", "targetPort": "group_id"},
-                {"source": "llm", "sourcePort": "message.has_tool_calls", "target": "sink", "targetPort": "has_tc"},
+                {"source": "llm", "sourcePort": "message.tool_calls", "target": "sink", "targetPort": "tcs"},
             ],
         }
         engine = ExecutionEngine(enable_checkpoint=False)
@@ -1213,4 +1225,111 @@ class TestP0ExecutorFixes:
         assert res.status == "success"
         assert captured_inputs["content"] == "echo:ping"
         assert captured_inputs["group_id"] == 0
-        assert captured_inputs["has_tc"] is False
+        assert captured_inputs["tcs"] == []
+
+    @pytest.mark.asyncio
+    async def test_script_node_preserves_double_brace_markers(self, tmp_path):
+        """Script_Node source code (inline and .py bundle file) must not undergo {{key}} substitution."""
+        from agenarc.operators.builtin import Script_Node_Operator
+
+        bundle = tmp_path / "script_braces.agrc"
+        scripts_dir = bundle / "scripts"
+        scripts_dir.mkdir(parents=True)
+        script_file = scripts_dir / "compose.py"
+        script_file.write_text(
+            'def run(input=None):\n    return "header {{FACTS}} footer".replace("{{FACTS}}", "REAL_FACTS")\n',
+            encoding="utf-8",
+        )
+
+        graph_data = {
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "id": "inline_s",
+                    "type": "Script_Node",
+                    "label": "Inline",
+                    "config": {
+                        "script": 'result = "A {{MISSING}} B".replace("{{MISSING}}", "X")',
+                    },
+                },
+                {
+                    "id": "file_s",
+                    "type": "Script_Node",
+                    "label": "File",
+                    "config": {
+                        "script": "scripts/compose.py",
+                        "function": "run",
+                    },
+                },
+            ],
+            "edges": [],
+        }
+
+        engine = ExecutionEngine(enable_checkpoint=False)
+        engine._bundle_path = bundle
+        engine.register_builtin_operator("Script_Node", Script_Node_Operator)
+        engine.load_protocol(graph_data)
+
+        res = await engine.execute({})
+        assert res.status == "success"
+        assert res.node_results["inline_s"].outputs["result"] == "A X B"
+        assert res.node_results["file_s"].outputs["result"] == "header REAL_FACTS footer"
+
+    @pytest.mark.asyncio
+    async def test_executor_resolves_agrc_response_format_schema_asset(self, tmp_path):
+        """ExecutionEngine resolves agrc://schemas/*.json on node_config.response_format."""
+        import json
+
+        from agenarc.operators.operator import IOperator
+
+        bundle = tmp_path / "schema_agent.agrc"
+        schemas_dir = bundle / "schemas"
+        schemas_dir.mkdir(parents=True)
+        schema_obj = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "out",
+                "strict": True,
+                "schema": {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+            },
+        }
+        (schemas_dir / "out.json").write_text(json.dumps(schema_obj), encoding="utf-8")
+
+        seen = {}
+
+        class CaptureLLM(IOperator):
+            @property
+            def name(self):
+                return "capture.llm"
+
+            def get_input_ports(self):
+                return []
+
+            def get_output_ports(self):
+                return []
+
+            async def execute(self, inputs, context):
+                seen["response_format"] = (context.get("_node_config") or {}).get("response_format")
+                return {"response": {"content": '{"a":"x"}'}, "message": {"content": '{"a":"x"}'}}
+
+        graph_data = {
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "id": "llm",
+                    "type": "LLM_Task",
+                    "label": "LLM",
+                    "config": {"response_format": "agrc://schemas/out.json"},
+                }
+            ],
+            "edges": [],
+        }
+
+        engine = ExecutionEngine(enable_checkpoint=False)
+        engine.set_bundle_path(bundle)
+        engine.register_builtin_operator("LLM_Task", CaptureLLM)
+        engine.load_protocol(graph_data)
+
+        res = await engine.execute({})
+        assert res.status == "success"
+        assert json.loads(seen["response_format"]) == schema_obj

@@ -250,3 +250,18 @@ class TestPromptBuilderOperator:
             ctx,
         )
         assert res["messages"][-1] == {"role": "assistant", "content": "world", "reasoning_content": "thought"}
+
+    @pytest.mark.asyncio
+    async def test_default_max_history_is_unlimited(self):
+        """By default (without explicit max_history > 0), history is not truncated at 100."""
+        op = Prompt_Builder_Operator()
+        ctx = create_context()
+        ctx.set("_node_id", "pb_unbounded")
+
+        for i in range(60):
+            await op.execute({"user": f"u{i}"}, ctx)
+            res = await op.execute({"assistant": f"a{i}"}, ctx)
+
+        assert len(res["messages"]) == 120
+        assert res["messages"][0] == {"role": "user", "content": "u0"}
+        assert res["messages"][-1] == {"role": "assistant", "content": "a59"}

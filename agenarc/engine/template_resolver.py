@@ -27,17 +27,35 @@ class TemplateError(Exception):
 
 
 def _get_context_value(key: str, context_getter: Callable[[str], Any]) -> Any:
-    """Get value from context, handling dot access (shared helper)."""
+    """Get value from context, supporting direct dotted-path getters and nested attribute access."""
     key = key.strip()
+    if not key:
+        return None
+    direct = context_getter(key)
+    if direct is not None:
+        return direct
     if "." in key:
         parts = key.split(".")
-        obj = context_getter(parts[0])
-        for part in parts[1:]:
+        for i in range(len(parts) - 1, 0, -1):
+            prefix = ".".join(parts[:i])
+            obj = context_getter(prefix)
             if obj is None:
-                return None
-            obj = obj.get(part) if isinstance(obj, dict) else getattr(obj, part, None)
-        return obj
-    return context_getter(key)
+                continue
+            for part in parts[i:]:
+                if obj is None:
+                    break
+                if isinstance(obj, dict):
+                    obj = obj.get(part)
+                elif isinstance(obj, (list, tuple)) and part.lstrip("-").isdigit():
+                    idx = int(part)
+                    obj = obj[idx] if -len(obj) <= idx < len(obj) else None
+                elif not part.startswith("_"):
+                    obj = getattr(obj, part, None)
+                else:
+                    obj = None
+            if obj is not None:
+                return obj
+    return None
 
 
 def resolve_control_flow(
@@ -336,26 +354,57 @@ def resolve_template_any(
         return value
 
 
+def _to_bundle_vfs_path(
+    value: str,
+    bundle_path: Path,
+    allow_relative_file: bool = False,
+) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("agrc://"):
+        return stripped
+    if not allow_relative_file:
+        return None
+    if "\n" in stripped or "\r" in stripped:
+        return None
+    if stripped.startswith(("/", "~", "http://", "https://", "plugin:", "builtin:", "{", "[", "{{")):
+        return None
+    rel = stripped[2:] if stripped.startswith("./") else stripped
+    if not rel or ".." in Path(rel).parts:
+        return None
+    try:
+        root = bundle_path.resolve()
+        candidate = (root / rel).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return f"agrc://{rel}"
+    except OSError:
+        return None
+    return None
+
+
 def resolve_vfs_path(
     value: str,
     bundle_path_getter: Callable[[], Path | None],
     permissions: dict[str, str] | None = None,
+    allow_relative_file: bool = False,
 ) -> str:
     """
-    Resolve VFS path (agrc://...) to actual file content.
+    Resolve VFS path (agrc://... or, when enabled, bundle-relative file path) to actual file content.
 
     Args:
-        value: String value that might be a VFS path
+        value: String value that might be a VFS path or relative bundle file path
         bundle_path_getter: Callable returning the bundle Path
         permissions: Optional permissions dict for VFS access
+        allow_relative_file: If True, also resolve safe relative file paths existing inside bundle_path
 
     Returns:
-        File content if value is a VFS path, otherwise original value
+        File content if value resolves to a bundle file, otherwise original value
     """
     if not isinstance(value, str):
         return value
 
-    if not value.startswith("agrc://"):
+    if not value.startswith("agrc://") and not allow_relative_file:
         return value
 
     try:
@@ -367,8 +416,12 @@ def resolve_vfs_path(
         if not bundle_path:
             return value
 
+        vfs_uri = _to_bundle_vfs_path(value, Path(bundle_path), allow_relative_file=allow_relative_file)
+        if not vfs_uri:
+            return value
+
         vfs = VFS(Path(bundle_path), permissions)
-        return vfs.read(value)
+        return vfs.read(vfs_uri)
     except (VFSError, OSError):
         # If VFS resolution fails, return original value
         return value
@@ -382,6 +435,8 @@ def resolve_vfs_and_template(
     allow_missing: bool = False,
     max_depth: int = 10,
     recursive: bool = True,
+    allow_relative_file: bool = False,
+    resolve_templates: bool = True,
 ) -> Any:
     """
     Resolve VFS paths and {{key}} templates in any value.
@@ -396,19 +451,34 @@ def resolve_vfs_and_template(
         allow_missing: If True, missing template keys are replaced with empty string.
         max_depth: Maximum recursion depth for nested template resolution.
         recursive: Whether resolved values containing {{...}} should be recursively resolved.
+        allow_relative_file: If True, also resolve safe relative file paths existing inside bundle_path.
+        resolve_templates: If False, resolve VFS/file paths only and skip {{key}} / {% ... %} substitution.
 
     Returns:
         Value with VFS paths resolved to content and templates resolved.
     """
     if isinstance(value, str):
-        # First resolve VFS path, then resolve_template handles control flow + placeholders
-        value = resolve_vfs_path(value, bundle_path_getter, permissions)
+        raw_value = value
+        # First resolve VFS path, then optionally resolve_template for control flow + placeholders
+        value = resolve_vfs_path(raw_value, bundle_path_getter, permissions, allow_relative_file=allow_relative_file)
+        # Never template-parse Python source code (either explicitly disabled or loaded from a .py asset),
+        # because missing {{key}} markers become "" and silently corrupt string literals or code.
+        if not resolve_templates or (value != raw_value and raw_value.strip().lower().endswith(".py")):
+            return value
         return resolve_template(value, context_getter, allow_missing, max_depth, recursive=recursive)
     elif isinstance(value, dict):
         # Recursively resolve dict values
         return {
             k: resolve_vfs_and_template(
-                v, context_getter, bundle_path_getter, permissions, allow_missing, max_depth, recursive=recursive
+                v,
+                context_getter,
+                bundle_path_getter,
+                permissions,
+                allow_missing,
+                max_depth,
+                recursive=recursive,
+                allow_relative_file=allow_relative_file,
+                resolve_templates=resolve_templates,
             )
             for k, v in value.items()
         }
@@ -416,7 +486,15 @@ def resolve_vfs_and_template(
         # Recursively resolve list items
         return [
             resolve_vfs_and_template(
-                item, context_getter, bundle_path_getter, permissions, allow_missing, max_depth, recursive=recursive
+                item,
+                context_getter,
+                bundle_path_getter,
+                permissions,
+                allow_missing,
+                max_depth,
+                recursive=recursive,
+                allow_relative_file=allow_relative_file,
+                resolve_templates=resolve_templates,
             )
             for item in value
         ]

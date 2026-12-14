@@ -231,7 +231,7 @@ class TestAssetWriterOperator:
 
         op = Asset_Writer_Operator()
         ctx = create_context(bundle)
-        ctx.set("_immutable_nodes", ["agrc://scripts/immutable.py"])
+        ctx.set("_immutable_paths", ["agrc://scripts/immutable.py"])
 
         result = await op.execute({"path": "agrc://scripts/immutable.py", "content": "cannot write"}, ctx)
 

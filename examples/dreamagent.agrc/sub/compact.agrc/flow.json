@@ -1,0 +1,77 @@
+{
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "trigger",
+      "type": "Trigger",
+      "label": "Compact Input",
+      "x": 60,
+      "y": 140,
+      "config": {}
+    },
+    {
+      "id": "prepare",
+      "type": "Script_Node",
+      "label": "Prepare Prompt",
+      "x": 300,
+      "y": 140,
+      "config": {
+        "script_trust_level": "developer",
+        "script": "scripts/compact_ops.py",
+        "function": "prepare_compaction"
+      }
+    },
+    {
+      "id": "summarizer",
+      "type": "LLM_Task",
+      "label": "Summarizer LLM",
+      "x": 560,
+      "y": 140,
+      "config": {
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "temperature": 0.1,
+        "thinking": "off",
+        "system_prompt": "agrc://prompts/compact.pt"
+      }
+    },
+    {
+      "id": "assemble",
+      "type": "Script_Node",
+      "label": "Assemble History",
+      "x": 820,
+      "y": 140,
+      "config": {
+        "script_trust_level": "developer",
+        "script": "scripts/compact_ops.py",
+        "function": "assemble_compaction"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "trigger",
+      "sourcePort": "payload",
+      "target": "prepare",
+      "targetPort": "payload"
+    },
+    {
+      "source": "prepare",
+      "sourcePort": "result.messages",
+      "target": "summarizer",
+      "targetPort": "messages"
+    },
+    {
+      "source": "summarizer",
+      "sourcePort": "response.content",
+      "target": "assemble",
+      "targetPort": "summary"
+    },
+    {
+      "source": "prepare",
+      "sourcePort": "result",
+      "target": "assemble",
+      "targetPort": "meta"
+    }
+  ]
+}

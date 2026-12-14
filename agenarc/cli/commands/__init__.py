@@ -294,19 +294,25 @@ def _find_subgraph_bundles(source_dir: Path, verbose: bool = False) -> list[tupl
 
 
 def print_error(message: str) -> None:
-    """Print error message to stderr."""
-    print(f"ERROR: {message}", file=sys.stderr)
+    """Print styled error message to stderr."""
+    from agenarc.cli.style import print_err
+
+    print_err(message, stream=sys.stderr)
 
 
 def print_success(message: str) -> None:
-    """Print success message."""
-    print(f"SUCCESS: {message}")
+    """Print styled success message."""
+    from agenarc.cli.style import print_ok
+
+    print_ok(message, stream=sys.stdout)
 
 
 # --- Import command functions from sub-modules ---
 
 from .info import command_info
 from .init import command_init
+from .models import command_models
+from .new import command_new, create_agrc_template
 from .pack import command_pack
 from .run import command_run
 from .serve import command_serve

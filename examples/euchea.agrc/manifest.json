@@ -1,11 +1,21 @@
 {
+  "manifest_version": "1.0",
   "name": "euchea",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entry": "flow.json",
-  "description": "PDF+CPP → AI代码生成助手，监听Alt+A热键触发",
+  "description": "热键触发的 PDF + C++ 代码生成助手（独立 VFS 脚本 + Display v1.0 结构化输出）",
   "permissions": {
-    "scripts": "r--",
-    "prompts": "r--"
+    "prompts": "r--",
+    "scripts": "r--"
   },
-  "hot_reload": false
+  "security": {
+    "autonomy_level": "level_1"
+  },
+  "limits": {
+    "gas_budget": 1000,
+    "max_memory_mb": 256
+  },
+  "runtime": {
+    "hot_reload": false
+  }
 }

@@ -137,7 +137,16 @@ class RouterOperator(IOperator):
         return curr
 
     def _resolve_context_path(self, context: ExecutionContext, path: str) -> Any:
-        """Resolve a possibly nested dotted key from ExecutionContext."""
+        """Resolve a possibly nested dotted key from session ctx first, then global ExecutionContext."""
+        if hasattr(context, "get_ctx"):
+            ctx_val = context.get_ctx(path, None)
+            if ctx_val is not None:
+                return ctx_val
+            if "." in path:
+                parts = path.split(".")
+                ctx_root = context.get_ctx(parts[0], None)
+                if ctx_root is not None:
+                    return self._traverse_path(ctx_root, parts[1:])
         val = context.get(path, None)
         if val is not None or "." not in path:
             return val
@@ -148,8 +157,16 @@ class RouterOperator(IOperator):
     def _compare_values(self, actual: Any, operator: ConditionOperator, expected: Any) -> bool:
         """Compare actual value with expected using operator."""
         if operator == ConditionOperator.EQ:
+            if isinstance(actual, bool) and isinstance(expected, str):
+                low = expected.strip().lower()
+                if low in ("true", "false"):
+                    return actual == (low == "true")
             return actual == expected
         elif operator == ConditionOperator.NE:
+            if isinstance(actual, bool) and isinstance(expected, str):
+                low = expected.strip().lower()
+                if low in ("true", "false"):
+                    return actual != (low == "true")
             return actual != expected
         elif operator == ConditionOperator.GT:
             return actual > expected

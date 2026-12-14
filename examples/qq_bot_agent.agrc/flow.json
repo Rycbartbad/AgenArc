@@ -4,7 +4,7 @@
     {
       "id": "qq_listener",
       "type": "Plugin",
-      "label": "QQ事件监听",
+      "label": "QQ 事件监听",
       "config": {
         "plugin": "qq",
         "function": "QQ_Event_Plugin"
@@ -16,12 +16,43 @@
       "label": "接收事件"
     },
     {
-      "id": "user_history",
+      "id": "read_hist",
+      "type": "Storage",
+      "label": "读取会话历史",
+      "config": {
+        "mode": "read",
+        "scope": "session",
+        "namespace": "default",
+        "key": "qq_history"
+      }
+    },
+    {
+      "id": "filter_hist",
+      "type": "Message_Filter",
+      "label": "清洗裁剪历史",
+      "config": {
+        "strip_fields": "reasoning_content",
+        "keep_last_turns": 20,
+        "truncate_tool_chars": 0
+      }
+    },
+    {
+      "id": "write_ctx",
+      "type": "Context",
+      "label": "写入内存历史",
+      "config": {
+        "mode": "write",
+        "scope": "session",
+        "key": "qq_history"
+      }
+    },
+    {
+      "id": "pb_user",
       "type": "Prompt_Builder",
-      "label": "构建对话",
+      "label": "构建对话上下文",
       "config": {
         "history": "qq_history",
-        "max_history": 100
+        "max_history": 40
       }
     },
     {
@@ -31,31 +62,48 @@
       "config": {
         "provider": "deepseek",
         "model": "deepseek-chat",
-        "system_prompt": "你是一个友好的 QQ 机器人助手。",
-        "temperature": 0.7
+        "system_prompt": "agrc://prompts/system.pt",
+        "temperature": 0.7,
+        "stream": true
+      }
+    },
+    {
+      "id": "pb_save",
+      "type": "Prompt_Builder",
+      "label": "记录助手回复",
+      "config": {
+        "history": "qq_history",
+        "max_history": 40
+      }
+    },
+    {
+      "id": "save_hist",
+      "type": "Storage",
+      "label": "持久化会话历史",
+      "config": {
+        "mode": "write",
+        "scope": "session",
+        "namespace": "default",
+        "key": "qq_history"
       }
     },
     {
       "id": "send_reply",
       "type": "Plugin",
-      "label": "发送回复",
+      "label": "发送 QQ 回复",
       "config": {
         "plugin": "qq_reply",
         "function": "QQ_Reply_Operator"
       }
     },
     {
-      "id": "log_output",
-      "type": "Log",
-      "label": "输出日志"
-    },
-    {
-      "id": "assistant_history",
-      "type": "Prompt_Builder",
-      "label": "构建对话",
+      "id": "display",
+      "type": "Display",
+      "label": "展示面板",
       "config": {
-        "history": "qq_history",
-        "max_history": 100
+        "view": "chat",
+        "mode": "replace",
+        "collect_errors": true
       }
     }
   ],
@@ -66,15 +114,47 @@
     },
     {
       "source": "trigger",
+      "target": "read_hist"
+    },
+    {
+      "source": "read_hist",
+      "sourcePort": "value",
+      "target": "filter_hist",
+      "targetPort": "messages"
+    },
+    {
+      "source": "filter_hist",
+      "sourcePort": "messages",
+      "target": "write_ctx",
+      "targetPort": "value"
+    },
+    {
+      "source": "write_ctx",
+      "target": "pb_user"
+    },
+    {
+      "source": "trigger",
       "sourcePort": "payload",
-      "target": "user_history",
+      "target": "pb_user",
       "targetPort": "user"
     },
     {
-      "source": "user_history",
+      "source": "pb_user",
       "sourcePort": "messages",
       "target": "llm_task",
       "targetPort": "messages"
+    },
+    {
+      "source": "llm_task",
+      "sourcePort": "message",
+      "target": "pb_save",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "pb_save",
+      "sourcePort": "messages",
+      "target": "save_hist",
+      "targetPort": "value"
     },
     {
       "source": "trigger",
@@ -103,18 +183,26 @@
     {
       "source": "llm_task",
       "sourcePort": "message.content",
-      "target": "log_output",
-      "targetPort": "data"
+      "target": "display",
+      "targetPort": "content"
     },
     {
       "source": "llm_task",
-      "sourcePort": "message",
-      "target": "assistant_history",
-      "targetPort": "assistant"
+      "sourcePort": "message.reasoning",
+      "target": "display",
+      "targetPort": "reasoning"
     },
     {
-      "source": "assistant_history",
-      "target": "trigger"
+      "source": "llm_task",
+      "sourcePort": "response",
+      "target": "display",
+      "targetPort": "usage"
+    },
+    {
+      "source": "pb_save",
+      "sourcePort": "messages",
+      "target": "display",
+      "targetPort": "history"
     }
   ]
 }

@@ -380,13 +380,11 @@ class TestPortDestructuringResolution:
         val, seq = sm.resolve_output_value("llm_1", "message.content")
         assert val == "thinking answer" and seq > 0
         assert sm.resolve_output_value("llm_1", "message.reasoning")[0] == "step by step"
-        assert sm.resolve_output_value("llm_1", "message.has_tool_calls")[0] is True
         assert sm.resolve_output_value("llm_1", "message.tool_calls.0.function.name")[0] == "search"
         assert sm.resolve_output_value("llm_1", "response.usage.total_tokens")[0] == 42
 
         # When assistant message omits tool_calls and reasoning_content, virtual helpers give clean defaults
         sm.store_output("llm_2", {"message": {"role": "assistant", "content": "plain"}})
-        assert sm.resolve_output_value("llm_2", "message.has_tool_calls")[0] is False
         assert sm.resolve_output_value("llm_2", "message.tool_calls")[0] == []
         assert sm.resolve_output_value("llm_2", "message.reasoning")[0] == ""
 
@@ -412,4 +410,4 @@ class TestPortDestructuringResolution:
         )
         assert sm.resolve_output_value("sg_1", "child_llm.content")[0] == "exact-leaf"
         assert sm.resolve_output_value("sg_1", "child_llm.message.content")[0] == "nested"
-        assert sm.resolve_output_value("sg_1", "child_llm.message.has_tool_calls")[0] is False
+        assert sm.resolve_output_value("sg_1", "child_llm.message.tool_calls")[0] == []

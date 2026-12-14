@@ -482,23 +482,33 @@ def _offer_example_project() -> None:
             example_src = candidate
             break
 
-    if example_src is None:
-        print("  Example project not found. You can manually copy from the `examples/` directory.")
-        return
-
-    # Copy to ~/my_agent.agrc/
     dest = Path.home() / "my_agent.agrc"
     if dest.exists():
         print(f"  {dest} already exists. Skipping copy.")
-    else:
+        return
+
+    if example_src is None:
+        from agenarc.cli.commands.new import create_agrc_template
+
         try:
-            shutil.copytree(example_src, dest)
+            create_agrc_template(dest, template="react")
             print(f"  Example project created at: {dest}")
             print()
             print("  Run it with:")
             print(f'    agenarc run {dest} --input \'{{"payload":"Hello"}}\'')
-        except (shutil.Error, OSError) as e:
-            print(f"  Failed to copy example: {e}")
+        except OSError as e:
+            print(f"  Failed to create example: {e}")
+        return
+
+    # Copy to ~/my_agent.agrc/
+    try:
+        shutil.copytree(example_src, dest)
+        print(f"  Example project created at: {dest}")
+        print()
+        print("  Run it with:")
+        print(f'    agenarc run {dest} --input \'{{"payload":"Hello"}}\'')
+    except (shutil.Error, OSError) as e:
+        print(f"  Failed to copy example: {e}")
 
 
 def command_init() -> int:

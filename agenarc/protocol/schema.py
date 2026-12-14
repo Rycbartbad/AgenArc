@@ -16,16 +16,17 @@ class NodeType(StrEnum):
     TRIGGER = "Trigger"
     LLM_TASK = "LLM_Task"
     ROUTER = "Router"
-    MEMORY_IO = "Memory_I/O"
+    STORAGE = "Storage"
     SCRIPT_NODE = "Script_Node"
     SUBGRAPH = "SubGraph"
     LOG = "Log"
-    CONTEXT_SET = "Context_Set"
-    CONTEXT_GET = "Context_Get"
+    DISPLAY = "Display"
+    CONTEXT = "Context"
     JOIN = "Join"
     PLUGIN = "Plugin"  # Custom plugin operator
     PROMPT_BUILDER = "Prompt_Builder"
-    TOOL_EXECUTOR = "Tool_Executor"
+    MESSAGE_FILTER = "Message_Filter"
+    STRING_OP = "String_Op"
     ASSET_READER = "Asset_Reader"
     ASSET_WRITER = "Asset_Writer"
     RUNTIME_RELOAD = "Runtime_Reload"
@@ -54,7 +55,10 @@ class MemoryMode(StrEnum):
 
     READ = "read"
     WRITE = "write"
+    APPEND = "append"
+    MERGE = "merge"
     DELETE = "delete"
+    LIST = "list"
 
 
 class AutonomyLevel(StrEnum):
@@ -123,65 +127,35 @@ class Port:
 @dataclass
 class Permissions:
     """
-    Asset bundle permissions for VFS access control.
-
-    Controls what the Agent can read/write within its .agrc bundle.
+    Asset bundle permissions for VFS access control and sandbox policy.
     """
 
-    allow_arc_access: bool = True  # AI perception only (level_0 = AI unaware of agrc://)
-    allow_script_read: bool = True
-    allow_script_write: bool = False
-    allow_prompt_read: bool = True
-    allow_prompt_write: bool = False
-    allow_flow_modification: bool = False  # level_2+
-    allow_manifest_modification: bool = False  # level_3
-    allowed_modules: list[str] = field(default_factory=list)
     autonomy_level: AutonomyLevel = AutonomyLevel.LEVEL_1_SUPERVISED
-    gas_budget: int = 1000  # Expression evaluation gas limit
-    max_memory_mb: int = 128  # SafeContext memory limit
-    vfs_permissions: dict[str, str] | None = None
+    gas_budget: int = 1000
+    max_memory_mb: int = 128
+    vfs_permissions: dict[str, str] = field(default_factory=dict)
 
     def to_vfs_permissions(self) -> dict[str, str]:
-        """Convert permission settings to VFS rwx dictionary format."""
-        if self.vfs_permissions is not None:
-            return dict(self.vfs_permissions)
-        return {
-            "prompts": "rw-" if self.allow_prompt_write else ("r--" if self.allow_prompt_read else "---"),
-            "scripts": "rw-" if self.allow_script_write else ("r--" if self.allow_script_read else "---"),
-            "assets": "r--",
-        }
-
-
-@dataclass
-class ImmutableAnchor:
-    """
-    Immutable anchor - core security audit node locked by kernel.
-
-    Even in level_3, these nodes cannot be modified or deleted.
-    """
-
-    node_id: str
-    reason: str = ""
+        """Return VFS rwx path permission map."""
+        return dict(self.vfs_permissions)
 
 
 @dataclass
 class Manifest:
     """
-    Manifest for .agrc asset bundle.
-
-    Contains metadata and permissions for the Agent asset bundle.
+    Manifest for .agrc asset bundle (v1.0 schema).
     """
 
+    manifest_version: str = "1.0"
     name: str = ""
     version: str = "1.0.0"
     entry: str = "flow.json"
     description: str = ""
+    author: str = ""
     permissions: Permissions = field(default_factory=Permissions)
-    immutable_nodes: list[str] = field(default_factory=list)
-    immutable_anchors: list[ImmutableAnchor] = field(default_factory=list)
-    hot_reload: bool = True
-    gas_budget: int = 1000  # Expression evaluation gas limit
-    max_memory_mb: int = 128  # SafeContext memory limit
+    immutable_paths: list[str] = field(default_factory=list)
+    hot_reload: bool = False
+    large_object_keys: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -272,6 +246,9 @@ class Node:
     checkpoint: bool = False
     idempotent: bool = True
 
+    # Canvas layout position (persisted for Studio)
+    position: dict[str, float] | None = None
+
     # Node-type specific data
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -320,6 +297,8 @@ class Graph:
 
     nodes: list[Node] = field(default_factory=list)
     edges: list[Edge] = field(default_factory=list)
+    groups: list[dict[str, Any]] = field(default_factory=list)
+    destructures: list[dict[str, Any]] = field(default_factory=list)
 
     def get_node(self, node_id: str) -> Node | None:
         """Get node by ID."""
@@ -362,6 +341,8 @@ class Graph:
             }
             if node.description:
                 node_dict["description"] = node.description
+            if node.position:
+                node_dict["position"] = dict(node.position)
             if node.inputs:
                 node_dict["inputs"] = [
                     {"name": p.name, "type": p.type, "description": p.description, "default": p.default}
@@ -401,6 +382,10 @@ class Graph:
         result: dict[str, Any] = {"version": self.version, "nodes": nodes_data, "edges": edges_data}
         if self.errorNode:
             result["errorNode"] = self.errorNode
+        if self.groups:
+            result["groups"] = self.groups
+        if self.destructures:
+            result["destructures"] = self.destructures
         return result
 
 
@@ -451,6 +436,13 @@ AGENARC_SCHEMA = {
                         },
                     },
                     "config": {"type": "object"},
+                    "position": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                        },
+                    },
                     "errorHandling": {
                         "type": "object",
                         "properties": {
@@ -477,6 +469,43 @@ AGENARC_SCHEMA = {
                     "targetPort": {"type": "string"},
                     "label": {"type": "string"},
                     "style": {"type": "string", "enum": ["solid", "dashed"]},
+                },
+            },
+        },
+        "destructures": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "label": {"type": "string"},
+                    "src": {"type": "string"},
+                    "sp": {"type": "string"},
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "position": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+        "groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["id", "title"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "color": {"type": "string"},
+                    "x": {"type": "number"},
+                    "y": {"type": "number"},
+                    "w": {"type": "number"},
+                    "h": {"type": "number"},
+                    "nodeIds": {"type": "array", "items": {"type": "string"}},
                 },
             },
         },

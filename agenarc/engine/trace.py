@@ -30,14 +30,34 @@ class NodeTrace:
     children: list[dict] = field(default_factory=list)
 
 
-def _truncate_value(value: Any, max_len: int = 500) -> Any:
-    """Recursively truncate string values longer than max_len."""
+def _truncate_value(
+    value: Any,
+    max_len: int = 500,
+    max_items: int = 25,
+    max_keys: int = 40,
+    max_depth: int = 5,
+    _depth: int = 0,
+) -> Any:
+    """Recursively truncate strings, lists, dicts, and depth to keep trace memory bounded."""
     if isinstance(value, str):
         return value[:max_len] + "..." if len(value) > max_len else value
+    if _depth >= max_depth:
+        if isinstance(value, (dict, list)):
+            return f"<{type(value).__name__} len={len(value)}>"
+        return value
     if isinstance(value, dict):
-        return {k: _truncate_value(v, max_len) for k, v in value.items()}
+        items = list(value.items())
+        out = {k: _truncate_value(v, max_len, max_items, max_keys, max_depth, _depth + 1) for k, v in items[:max_keys]}
+        if len(items) > max_keys:
+            out["__truncated_keys__"] = len(items) - max_keys
+        return out
     if isinstance(value, list):
-        return [_truncate_value(item, max_len) for item in value]
+        out_list = [
+            _truncate_value(item, max_len, max_items, max_keys, max_depth, _depth + 1) for item in value[:max_items]
+        ]
+        if len(value) > max_items:
+            out_list.append(f"... (+{len(value) - max_items} more items)")
+        return out_list
     return value
 
 
@@ -68,10 +88,11 @@ class TraceCollector:
     Thread-safe via asyncio.Lock. Each execution is keyed by exec_id.
     """
 
-    def __init__(self, max_executions: int = 100) -> None:
+    def __init__(self, max_executions: int = 50, max_nodes_per_execution: int = 500) -> None:
         self._traces: dict[str, list[NodeTrace]] = {}
         self._active: dict[str, dict[str, NodeTrace]] = {}
         self._max_executions = max(1, max_executions)
+        self._max_nodes_per_execution = max(10, max_nodes_per_execution)
         self._lock = asyncio.Lock()
 
     async def start_execution(self, exec_id: str) -> None:
@@ -135,7 +156,10 @@ class TraceCollector:
                 trace.outputs = _truncate_value(outputs) if outputs else None
                 trace.tokens = tokens or _extract_tokens(outputs)
 
-            self._traces[exec_id].append(trace)
+            exec_traces = self._traces[exec_id]
+            exec_traces.append(trace)
+            if len(exec_traces) > self._max_nodes_per_execution:
+                del exec_traces[: len(exec_traces) - self._max_nodes_per_execution]
 
     async def add_children(self, exec_id: str, node_id: str, children: list[dict]) -> None:
         """Add child branch info to a running or completed node trace."""

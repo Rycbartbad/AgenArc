@@ -196,6 +196,7 @@ class HotPluginLoader:
         self._running = False
         self._reload_semaphore = asyncio.Semaphore(1)
         self._pending_reloads: set[str] = set()
+        self._reload_tasks: set[asyncio.Task[Any]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
 
         # Per-loader registries
@@ -319,15 +320,22 @@ class HotPluginLoader:
             logger.error(f"Failed to load plugin {plugin_info.name}: {e}")
             return False
 
+    def _spawn_reload_task(self, modified_files: set[Path]) -> None:
+        if not self._running:
+            return
+        task = asyncio.create_task(self._schedule_reload(modified_files))
+        self._reload_tasks.add(task)
+        task.add_done_callback(self._reload_tasks.discard)
+
     def _on_files_changed(self, modified_files: set[Path]) -> None:
         """Callback when plugin files are modified (safe from background watcher threads)."""
         if not modified_files or not self._running:
             return
 
         if self._loop is not None and not self._loop.is_closed():
-            self._loop.call_soon_threadsafe(lambda: asyncio.create_task(self._schedule_reload(modified_files)))
+            self._loop.call_soon_threadsafe(self._spawn_reload_task, modified_files)
         else:
-            asyncio.create_task(self._schedule_reload(modified_files))
+            self._spawn_reload_task(modified_files)
 
     async def _schedule_reload(self, modified_files: set[Path]) -> None:
         """Schedule a debounced reload."""
@@ -446,6 +454,13 @@ class HotPluginLoader:
 
         if self._file_watcher:
             self._file_watcher.stop()
+
+        if self._reload_tasks:
+            tasks = list(self._reload_tasks)
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._reload_tasks.clear()
 
         # Unload all plugin resources (subprocesses, shared libraries, modules)
         for plugin_info in list(self._plugins.values()):

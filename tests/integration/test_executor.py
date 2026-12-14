@@ -131,8 +131,8 @@ class TestExecutionEngine:
             "version": "1.0.0",
             "nodes": [
                 {"id": "trigger_1", "type": "Trigger", "label": "Start"},
-                {"id": "context_set", "type": "Context_Set", "label": "Set Context"},
-                {"id": "context_get", "type": "Context_Get", "label": "Get Context"},
+                {"id": "context_set", "type": "Context", "label": "Set Context", "config": {"mode": "write", "key": "greeting", "value": "hi"}},
+                {"id": "context_get", "type": "Context", "label": "Get Context", "config": {"mode": "read", "key": "greeting"}},
             ],
             "edges": [
                 {"source": "trigger_1", "target": "context_set"},

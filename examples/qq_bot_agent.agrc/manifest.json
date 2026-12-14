@@ -1,12 +1,21 @@
 {
+  "manifest_version": "1.0",
   "name": "qq_bot_agent",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entry": "flow.json",
+  "description": "基于 NapCat WebSocket 事件插件的现代化 QQ 机器人（按会话持久化历史、支持 dry_run 空运行与 Display v1.0）",
   "permissions": {
-    "allow_arc_access": true,
-    "allow_script_read": true,
-    "allow_script_write": false,
-    "allow_prompt_read": true
+    "prompts": "r--",
+    "scripts": "r--"
   },
-  "autonomy_level": 1
+  "security": {
+    "autonomy_level": "level_1"
+  },
+  "limits": {
+    "gas_budget": 1000,
+    "max_memory_mb": 128
+  },
+  "runtime": {
+    "hot_reload": false
+  }
 }

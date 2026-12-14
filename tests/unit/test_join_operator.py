@@ -337,7 +337,7 @@ class TestJoinOperatorContextBased:
                 {"source": "trigger", "sourcePort": "meta.user_id"},
                 {"source": "trigger", "sourcePort": "meta.group_id"},
                 {"source": "llm", "sourcePort": "message.content"},
-                {"source": "llm", "sourcePort": "message.has_tool_calls"},
+                {"source": "llm", "sourcePort": "message.tool_calls"},
             ],
         )
         ctx.set("_join_strategy", "merge")
@@ -348,5 +348,5 @@ class TestJoinOperatorContextBased:
             "trigger.meta.user_id": 999,
             "trigger.meta.group_id": 0,
             "llm.message.content": "reply text",
-            "llm.message.has_tool_calls": False,
+            "llm.message.tool_calls": [],
         }

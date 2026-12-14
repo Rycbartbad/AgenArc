@@ -222,7 +222,16 @@ class VFS:
         parts = path.split("/")
 
         if len(parts) < 2:
-            raise VFSError(f"Invalid VFS path: {vfs_path}")
+            root_entry = parts[0] if parts else ""
+            if not root_entry:
+                raise VFSError(f"Invalid VFS path: {vfs_path}")
+            # Allow root-level bundle files (e.g. agrc://tools_schema.json, agrc://flow.json)
+            # while still rejecting directory paths (e.g. agrc://prompts) as invalid file paths.
+            if (self._bundle_path / root_entry).is_dir():
+                raise VFSError(f"Invalid VFS path: {vfs_path}")
+            if not self._is_directory_allowed(root_entry):
+                raise VFSError(f"Directory not allowed: {root_entry}")
+            return "", root_entry
 
         directory = parts[0]
         filename = "/".join(parts[1:])
@@ -270,7 +279,7 @@ class VFS:
         self._validate_filename(filename)
 
         # Build real path
-        real_path = self._bundle_path / directory / filename
+        real_path = (self._bundle_path / directory / filename) if directory else (self._bundle_path / filename)
 
         # Security check: ensure resolved path is within bundle
         resolved = real_path.resolve()

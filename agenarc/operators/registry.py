@@ -44,33 +44,35 @@ class OperatorRegistry:
 def get_default_registry() -> OperatorRegistry:
     """Build and return an OperatorRegistry populated with all built-in operators."""
     from agenarc.operators.builtin import (
-        Context_Get_Operator,
-        Context_Set_Operator,
+        Context_Operator,
         Log_Node_Operator,
-        Memory_IO_Operator,
         Script_Node_Operator,
+        Storage_Operator,
         TriggerOperator,
     )
+    from agenarc.operators.display import Display_Operator
     from agenarc.operators.evolution import get_evolution_operators
     from agenarc.operators.join import JoinOperator
     from agenarc.operators.llm import LLM_Task_Operator
+    from agenarc.operators.message_filter import Message_Filter_Operator
     from agenarc.operators.prompt_builder import Prompt_Builder_Operator
     from agenarc.operators.router import RouterOperator
+    from agenarc.operators.string_op import String_Op_Operator
     from agenarc.operators.subgraph import SubGraphOperator
-    from agenarc.operators.tool_executor import ToolExecutorOperator
 
     registry = OperatorRegistry()
     registry.register("Trigger", TriggerOperator)
-    registry.register("Memory_I/O", Memory_IO_Operator)
+    registry.register("Storage", Storage_Operator)
     registry.register("Script_Node", Script_Node_Operator)
     registry.register("Log", Log_Node_Operator)
+    registry.register("Display", Display_Operator)
     registry.register("Prompt_Builder", Prompt_Builder_Operator)
-    registry.register("Context_Set", Context_Set_Operator)
-    registry.register("Context_Get", Context_Get_Operator)
+    registry.register("Message_Filter", Message_Filter_Operator)
+    registry.register("String_Op", String_Op_Operator)
+    registry.register("Context", Context_Operator)
     registry.register("Join", JoinOperator)
     registry.register("Router", RouterOperator)
     registry.register("LLM_Task", LLM_Task_Operator)
-    registry.register("Tool_Executor", ToolExecutorOperator)
     registry.register("SubGraph", SubGraphOperator)
 
     for name, op_class in get_evolution_operators().items():

@@ -1,0 +1,740 @@
+{
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "trigger",
+      "type": "Trigger",
+      "label": "Input",
+      "config": {},
+      "position": {
+        "x": -1680,
+        "y": 540
+      }
+    },
+    {
+      "id": "read_hist",
+      "type": "Context",
+      "label": "Read History",
+      "config": {
+        "mode": "read",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": -260,
+        "y": 480
+      }
+    },
+    {
+      "id": "pb",
+      "type": "Prompt_Builder",
+      "label": "History",
+      "config": {
+        "history": "chat_history"
+      },
+      "position": {
+        "x": 400,
+        "y": 520
+      }
+    },
+    {
+      "id": "filter",
+      "type": "Message_Filter",
+      "label": "Filter Thinking",
+      "config": {
+        "strip_fields": "reasoning_content"
+      },
+      "position": {
+        "x": -340,
+        "y": 720
+      }
+    },
+    {
+      "id": "write_hist",
+      "type": "Context",
+      "label": "Write History",
+      "config": {
+        "mode": "write",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": -40,
+        "y": 700
+      }
+    },
+    {
+      "id": "ctx_guard",
+      "type": "Script_Node",
+      "label": "Compact Guard",
+      "config": {
+        "script": "scripts/compact_guard.py",
+        "script_trust_level": "developer",
+        "timeout": 30,
+        "function": ""
+      },
+      "position": {
+        "x": 840,
+        "y": 540
+      }
+    },
+    {
+      "id": "compact_router",
+      "type": "Router",
+      "label": "Need Compact?",
+      "config": {
+        "conditions": [
+          {
+            "ref": "input",
+            "operator": "matchRegex",
+            "value": "^yes$",
+            "output": "compact"
+          }
+        ],
+        "default": "direct"
+      },
+      "position": {
+        "x": 880,
+        "y": 780
+      }
+    },
+    {
+      "id": "compact",
+      "type": "SubGraph",
+      "label": "Compact SubGraph",
+      "config": {
+        "bundle": "sub/compact.agrc",
+        "ctx_mount": "auto"
+      },
+      "position": {
+        "x": 700,
+        "y": 1080
+      }
+    },
+    {
+      "id": "save_ctx",
+      "type": "Context",
+      "label": "Save Compacted ctx",
+      "config": {
+        "mode": "write",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": 1060,
+        "y": 1080
+      }
+    },
+    {
+      "id": "llm",
+      "type": "LLM_Task",
+      "label": "Pi Agent",
+      "config": {
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "temperature": 0.7,
+        "thinking": "on",
+        "thinking_effort": "medium",
+        "system_prompt": "prompts/system.pt",
+        "tools": "scripts/tools.py",
+        "max_tokens": 384000
+      },
+      "position": {
+        "x": 1500,
+        "y": 520
+      }
+    },
+    {
+      "id": "router",
+      "type": "Router",
+      "label": "Tool Router",
+      "config": {
+        "conditions": [
+          {
+            "ref": "input",
+            "operator": "matchRegex",
+            "value": "^tool_calls$",
+            "output": "tool"
+          }
+        ],
+        "default": "done"
+      },
+      "position": {
+        "x": 1560,
+        "y": 820
+      }
+    },
+    {
+      "id": "exec_tools",
+      "type": "Script_Node",
+      "label": "Pi Tools",
+      "config": {
+        "script": "scripts/tools.py",
+        "script_trust_level": "developer",
+        "timeout": 120,
+        "function": ""
+      },
+      "position": {
+        "x": 2200,
+        "y": 540
+      }
+    },
+    {
+      "id": "prompt_builder_14",
+      "type": "Prompt_Builder",
+      "label": "Prompt_Builder",
+      "config": {
+        "history": "chat_history",
+        "template": ""
+      },
+      "position": {
+        "x": 2040,
+        "y": 840
+      }
+    },
+    {
+      "id": "display_15",
+      "type": "Display",
+      "label": "Display",
+      "config": {
+        "collect_errors": true,
+        "mode": "replace",
+        "sender": ""
+      },
+      "position": {
+        "x": 2900,
+        "y": 540
+      }
+    },
+    {
+      "id": "storage_17",
+      "type": "Storage",
+      "label": "Storage",
+      "config": {
+        "mode": "write",
+        "scope": "session",
+        "namespace": "default",
+        "key": "history"
+      },
+      "position": {
+        "x": 2660,
+        "y": 1000
+      }
+    },
+    {
+      "id": "storage_18",
+      "type": "Storage",
+      "label": "Storage",
+      "config": {
+        "mode": "read",
+        "scope": "session",
+        "namespace": "default",
+        "key": "history"
+      },
+      "position": {
+        "x": -1180,
+        "y": 720
+      }
+    },
+    {
+      "id": "context_19",
+      "type": "Context",
+      "label": "Context",
+      "config": {
+        "mode": "write",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": -840,
+        "y": 720
+      }
+    },
+    {
+      "id": "router_20",
+      "type": "Router",
+      "label": "Router",
+      "config": {
+        "conditions": [
+          {
+            "ref": "",
+            "operator": "eq",
+            "value": "True",
+            "output": "loaded"
+          }
+        ],
+        "default": "unload"
+      },
+      "position": {
+        "x": -820,
+        "y": 500
+      }
+    },
+    {
+      "id": "context_21",
+      "type": "Context",
+      "label": "Context",
+      "config": {
+        "mode": "read",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": -1200,
+        "y": 480
+      }
+    },
+    {
+      "id": "context_22",
+      "type": "Context",
+      "label": "Context",
+      "config": {
+        "mode": "read",
+        "key": "chat_history"
+      },
+      "position": {
+        "x": 2580,
+        "y": 700
+      }
+    },
+    {
+      "id": "transcript",
+      "type": "Storage",
+      "label": "Full Transcript",
+      "config": {
+        "mode": "write",
+        "scope": "session",
+        "namespace": "transcript",
+        "key": "full"
+      },
+      "position": {
+        "x": 2600,
+        "y": 1200
+      }
+    },
+    {
+      "id": "trace_finish",
+      "type": "Storage",
+      "label": "Last Finish Reason",
+      "config": {
+        "mode": "write",
+        "scope": "session",
+        "namespace": "trace",
+        "key": "last_finish"
+      },
+      "position": {
+        "x": 2600,
+        "y": 1500
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "read_hist",
+      "sourcePort": "value",
+      "target": "filter",
+      "targetPort": "messages"
+    },
+    {
+      "source": "read_hist",
+      "sourcePort": "",
+      "target": "filter",
+      "targetPort": ""
+    },
+    {
+      "source": "filter",
+      "sourcePort": "messages",
+      "target": "write_hist",
+      "targetPort": "value"
+    },
+    {
+      "source": "filter",
+      "sourcePort": "",
+      "target": "write_hist",
+      "targetPort": ""
+    },
+    {
+      "source": "write_hist",
+      "sourcePort": "",
+      "target": "pb",
+      "targetPort": ""
+    },
+    {
+      "source": "pb",
+      "sourcePort": "messages",
+      "target": "ctx_guard",
+      "targetPort": "messages"
+    },
+    {
+      "source": "pb",
+      "sourcePort": "",
+      "target": "ctx_guard",
+      "targetPort": ""
+    },
+    {
+      "source": "compact_router",
+      "sourcePort": "direct",
+      "target": "llm",
+      "targetPort": ""
+    },
+    {
+      "source": "compact_router",
+      "sourcePort": "compact",
+      "target": "compact",
+      "targetPort": ""
+    },
+    {
+      "source": "compact",
+      "sourcePort": "result.messages",
+      "target": "save_ctx",
+      "targetPort": "value"
+    },
+    {
+      "source": "compact",
+      "sourcePort": "",
+      "target": "save_ctx",
+      "targetPort": ""
+    },
+    {
+      "source": "save_ctx",
+      "sourcePort": "value",
+      "target": "llm",
+      "targetPort": "messages"
+    },
+    {
+      "source": "save_ctx",
+      "sourcePort": "",
+      "target": "llm",
+      "targetPort": ""
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.finish_reason",
+      "target": "router",
+      "targetPort": "input"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "",
+      "target": "router",
+      "targetPort": ""
+    },
+    {
+      "source": "router",
+      "sourcePort": "tool",
+      "target": "exec_tools",
+      "targetPort": ""
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.tool_calls",
+      "target": "exec_tools",
+      "targetPort": "input"
+    },
+    {
+      "source": "exec_tools",
+      "sourcePort": "result",
+      "target": "pb",
+      "targetPort": "tool_results"
+    },
+    {
+      "source": "exec_tools",
+      "sourcePort": "",
+      "target": "pb",
+      "targetPort": ""
+    },
+    {
+      "source": "llm",
+      "sourcePort": "message",
+      "target": "prompt_builder_14",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "router",
+      "sourcePort": "done",
+      "target": "prompt_builder_14",
+      "targetPort": ""
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.message",
+      "target": "pb",
+      "targetPort": "assistant"
+    },
+    {
+      "source": "ctx_guard",
+      "sourcePort": "result.need_compact",
+      "target": "compact_router",
+      "targetPort": "input"
+    },
+    {
+      "source": "ctx_guard",
+      "sourcePort": "",
+      "target": "compact_router",
+      "targetPort": ""
+    },
+    {
+      "source": "ctx_guard",
+      "sourcePort": "result.messages",
+      "target": "llm",
+      "targetPort": "messages"
+    },
+    {
+      "source": "ctx_guard",
+      "sourcePort": "result.compact_payload",
+      "target": "compact",
+      "targetPort": "payload"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.content",
+      "target": "display_15",
+      "targetPort": "content"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.reasoning",
+      "target": "display_15",
+      "targetPort": "reasoning"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.tool_calls",
+      "target": "display_15",
+      "targetPort": "tool_calls"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "",
+      "target": "display_15",
+      "targetPort": ""
+    },
+    {
+      "source": "exec_tools",
+      "sourcePort": "result",
+      "target": "display_15",
+      "targetPort": "tool_results"
+    },
+    {
+      "source": "exec_tools",
+      "sourcePort": "",
+      "target": "display_15",
+      "targetPort": ""
+    },
+    {
+      "source": "prompt_builder_14",
+      "sourcePort": "messages",
+      "target": "storage_17",
+      "targetPort": "value"
+    },
+    {
+      "source": "prompt_builder_14",
+      "sourcePort": "",
+      "target": "storage_17",
+      "targetPort": ""
+    },
+    {
+      "source": "storage_18",
+      "sourcePort": "value",
+      "target": "context_19",
+      "targetPort": "value"
+    },
+    {
+      "source": "storage_18",
+      "sourcePort": "",
+      "target": "context_19",
+      "targetPort": ""
+    },
+    {
+      "source": "trigger",
+      "sourcePort": "",
+      "target": "context_21",
+      "targetPort": ""
+    },
+    {
+      "source": "context_21",
+      "sourcePort": "success",
+      "target": "router_20",
+      "targetPort": "input"
+    },
+    {
+      "source": "context_21",
+      "sourcePort": "",
+      "target": "router_20",
+      "targetPort": ""
+    },
+    {
+      "source": "router_20",
+      "sourcePort": "loaded",
+      "target": "read_hist",
+      "targetPort": ""
+    },
+    {
+      "source": "trigger",
+      "sourcePort": "payload",
+      "target": "pb",
+      "targetPort": "user"
+    },
+    {
+      "source": "router_20",
+      "sourcePort": "unload",
+      "target": "storage_18",
+      "targetPort": ""
+    },
+    {
+      "source": "context_19",
+      "sourcePort": "",
+      "target": "read_hist",
+      "targetPort": ""
+    },
+    {
+      "source": "context_22",
+      "sourcePort": "value",
+      "target": "display_15",
+      "targetPort": "history"
+    },
+    {
+      "source": "context_22",
+      "sourcePort": "",
+      "target": "display_15",
+      "targetPort": ""
+    },
+    {
+      "source": "prompt_builder_14",
+      "sourcePort": "",
+      "target": "context_22",
+      "targetPort": ""
+    },
+    {
+      "source": "pb",
+      "sourcePort": "messages",
+      "target": "transcript",
+      "targetPort": "value"
+    },
+    {
+      "source": "pb",
+      "sourcePort": "",
+      "target": "transcript",
+      "targetPort": ""
+    },
+    {
+      "source": "llm",
+      "sourcePort": "response.finish_reason",
+      "target": "trace_finish",
+      "targetPort": "value"
+    },
+    {
+      "source": "llm",
+      "sourcePort": "",
+      "target": "trace_finish",
+      "targetPort": ""
+    }
+  ],
+  "groups": [
+    {
+      "id": "grp_1796902114118",
+      "title": "OrganizeContext",
+      "color": "blue",
+      "x": 312,
+      "y": 432,
+      "w": 906,
+      "h": 524,
+      "nodeIds": [
+        "pb",
+        "ctx_guard",
+        "compact_router",
+        "destructure_12"
+      ]
+    },
+    {
+      "id": "grp_1796902124746",
+      "title": "Compact",
+      "color": "blue",
+      "x": 652,
+      "y": 1032,
+      "w": 701,
+      "h": 271,
+      "nodeIds": [
+        "compact",
+        "save_ctx"
+      ]
+    },
+    {
+      "id": "grp_1796902163255",
+      "title": "Act",
+      "color": "blue",
+      "x": 1472,
+      "y": 452,
+      "w": 1079,
+      "h": 666,
+      "nodeIds": [
+        "llm",
+        "router",
+        "exec_tools",
+        "out",
+        "prompt_builder_14",
+        "destructure_13"
+      ]
+    },
+    {
+      "id": "grp_1796904685033",
+      "title": "ReasoningPurge",
+      "color": "blue",
+      "x": -368,
+      "y": 432,
+      "w": 606,
+      "h": 496,
+      "nodeIds": [
+        "read_hist",
+        "filter",
+        "write_hist"
+      ]
+    },
+    {
+      "id": "grp_1796921890100",
+      "title": "LoadHistory",
+      "color": "blue",
+      "x": -1248,
+      "y": 432,
+      "w": 766,
+      "h": 516,
+      "nodeIds": [
+        "storage_18",
+        "context_19",
+        "router_20",
+        "context_21"
+      ]
+    }
+  ],
+  "destructures": [
+    {
+      "id": "destructure_15",
+      "label": "Destructure result",
+      "src": "ctx_guard",
+      "sp": "result",
+      "fields": [
+        "need_compact",
+        "estimated_tokens",
+        "messages",
+        "compact_payload"
+      ],
+      "position": {
+        "x": 340,
+        "y": 720
+      }
+    },
+    {
+      "id": "destructure_13",
+      "label": "Destructure response",
+      "src": "llm",
+      "sp": "response",
+      "fields": [
+        "content",
+        "reasoning",
+        "tool_calls",
+        "message",
+        "finish_reason",
+        "usage"
+      ],
+      "position": {
+        "x": 1820,
+        "y": 540
+      }
+    }
+  ]
+}

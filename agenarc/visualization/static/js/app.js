@@ -16,6 +16,18 @@ async function checkApi() {
         S.bundlePath = info.bundlePath;
         if (!S.bundleRootName) S.bundleRootName = info.bundlePath.replace(/\\/g, '/').split('/').pop();
       }
+      if (info.manifest && typeof info.manifest === 'object') {
+        const prevName = (S.manifest && S.manifest.name) || '';
+        const prevDesc = (S.manifest && S.manifest.description) || '';
+        S.manifest = {
+          name: info.manifest.name || '',
+          description: info.manifest.description || '',
+          version: info.manifest.version || '',
+        };
+        if ((S.manifest.name !== prevName || S.manifest.description !== prevDesc) && typeof renderChat === 'function') {
+          renderChat();
+        }
+      }
       if (info.defaultMode && wasOffline) {
         S.execMode = info.defaultMode;
         const ml = document.getElementById('execModeLabel');
@@ -27,7 +39,7 @@ async function checkApi() {
         vp.textContent = info.vfs || (info.bundlePath ? `agrc://  ${info.bundlePath}` : '—');
       }
       updateApiStatus();
-      if (wasOffline) connectWebSocket();
+      if (wasOffline) { connectWebSocket(); if (typeof hydrateChatSessionsFromBackend === 'function') hydrateChatSessionsFromBackend(); }
       return true;
     }
   } catch (e) {}
@@ -37,12 +49,14 @@ async function checkApi() {
 }
 
 function updateApiStatus() {
-  const termDot = document.getElementById('termDot');
-  const termTxt = document.getElementById('termTxt');
-  if (termDot && termTxt && termTxt.textContent !== 'running') {
-    termDot.style.background = S.apiOnline ? 'var(--green)' : 'var(--text-dim)';
-    termTxt.textContent = S.apiOnline ? 'connected' : 'disconnected';
+  const apiDot = document.getElementById('apiDot');
+  if (apiDot && !S.isRunning) {
+    apiDot.style.background = S.apiOnline ? 'var(--green)' : 'var(--text-dim)';
+    apiDot.title = S.apiOnline ? 'Connected' : 'Disconnected';
   }
+  const pill = document.getElementById('chatAgentPill');
+  const displayName = (S.manifest && S.manifest.name) || S.bundleRootName;
+  if (pill && displayName) pill.textContent = displayName;
   const vb = document.getElementById('vfsBadge');
   const vp = document.getElementById('vfsPath');
   if (vb) {
@@ -84,8 +98,10 @@ function saveSubGraph(path) {
     const compiled = compileGraphForBackend();
     const flow = {
       version: '1.0.0',
-      nodes: compiled.nodes.map((n) => ({ id: n.id, type: n.type, label: n.label, config: n.config || {} })),
+      nodes: compiled.nodes.map((n) => ({ id: n.id, type: n.type, label: n.label, config: n.config || {}, ...(n.position ? { position: n.position } : {}) })),
       edges: serializeEdges(compiled.edges),
+      ...(S.groups && S.groups.length ? { groups: S.groups } : {}),
+      ...(compiled.destructures && compiled.destructures.length ? { destructures: compiled.destructures } : {}),
     };
     try {
       await api('POST', '/api/bundle/file', { path: `${path}/flow.json`, content: JSON.stringify(flow, null, 2) });
@@ -96,6 +112,23 @@ function saveSubGraph(path) {
   }, 300);
 }
 
+async function loadOperatorCatalog() {
+  try {
+    const catalog = await api('GET', '/api/operators');
+    if (catalog && applyOperatorCatalog(catalog)) {
+      const searchVal = document.getElementById('paletteSearch')?.value || '';
+      renderPalette(searchVal);
+      if (S.nodes && S.nodes.length) render();
+      if (S.selId) updIns();
+      log(`[API] Loaded ${Object.keys(catalog.operators || {}).length} operator schemas from backend`, 'var(--cyan)');
+      return true;
+    }
+  } catch (e) {
+    log(`[API] Operator catalog unavailable, using local fallback: ${e.message}`, 'var(--orange)');
+  }
+  return false;
+}
+
 async function syncWithBackend() {
   log('[API] Syncing graph from backend...', 'var(--blue)');
   const online = await checkApi();
@@ -104,6 +137,7 @@ async function syncWithBackend() {
     toast('Backend offline — standalone mode', 'warn');
     return;
   }
+  await loadOperatorCatalog();
   try {
     const data = await api('GET', '/api/graph');
     if (data && data.bundlePath) {
@@ -114,6 +148,7 @@ async function syncWithBackend() {
     if (data && data.nodes && data.nodes.length) {
       clearExecutionVisuals(true);
       loadFlowDataIntoCanvas(data, loadLocalLayout());
+      if (typeof renderChat === 'function') renderChat();
       pushHist();
       log(`[API] Loaded ${S.nodes.length} nodes, ${S.edges.length} edges`, 'var(--green)');
       toast('Graph synced from backend', 'success');
@@ -219,7 +254,7 @@ function runFromModal() {
   executeWithPayload(payload);
 }
 
-async function executeWithPayload(initialInputs) {
+async function executeWithPayload(initialInputs, opts = {}) {
   if (!S.nodes.length) {
     toast('Canvas empty — add nodes or /sync first', 'warn');
     return;
@@ -235,41 +270,165 @@ async function executeWithPayload(initialInputs) {
   }
 
   clearExecutionVisuals(false);
+  S.streamingChat = { nodeId: '', content: '', reasoning: '', display: null, steps: [], toolCalls: [], toolResults: [] };
   setRunningVisual(true);
-  if (!S.wsConnected) startFallbackPolling();
+  if (!S.wsConnected) { connectWebSocket(); startFallbackPolling(); }
 
+  S._sseActive = true;
   try {
-    const result = await api('POST', '/api/execute', {
-      initialInputs: initialInputs || {},
-      mode: S.execMode,
+    const sid = opts.sessionId || S.activeSessionId || 'default';
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
+    };
+    const tok = typeof getAuthToken === 'function' ? getAuthToken() : '';
+    if (tok) reqHeaders['X-AgenArc-Token'] = tok;
+
+    const resp = await fetch(`${API_BASE}/api/execute`, {
+      method: 'POST',
+      headers: reqHeaders,
+      body: JSON.stringify({
+        initialInputs: initialInputs || {},
+        mode: S.execMode,
+        sessionId: sid,
+      }),
     });
+
+    let result = null;
+    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    if (resp.ok && ctype.includes('text/event-stream') && resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const lines = block.split(/\r?\n/);
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const rawJson = line.slice(5).trim();
+            if (!rawJson) continue;
+            try {
+              const ev = JSON.parse(rawJson);
+              if (ev && ev.type === 'execution:result') {
+                result = ev.data || {};
+              } else if (ev && typeof handleWsMessage === 'function') {
+                handleWsMessage(ev);
+              }
+            } catch (e) {}
+          }
+        }
+      }
+      if (!result) result = { status: 'success' };
+    } else {
+      result = await resp.json();
+    }
+
+    S._sseActive = false;
     stopFallbackPolling();
-    setRunningVisual(false);
+    S.streamingChat = null;
+    S.isRunning = false;
 
     if (result.error) {
-      log(`✗ Error: ${result.error}`, 'var(--red)');
-      toast('Execution failed', 'error');
+      setRunningVisual(false);
+      const settled = result.status === 'stopped' ? 'pending' : 'failed';
+      Object.entries(S.nodeStatuses || {}).forEach(([id, st]) => {
+        if (st === 'running') {
+          applyNodeVisualStatus(id, settled);
+          if (typeof syncDestructureVisualsForUpstream === 'function') syncDestructureVisualsForUpstream(id, settled);
+        }
+      });
+      if (S.selId && typeof updIns === 'function') updIns();
+      if (typeof appendChatMessage === 'function') appendChatMessage('error', result.error);
+      toast(result.status === 'timeout' ? 'Execution timed out' : 'Execution failed', 'error');
       return;
     }
 
     if (result.nodeResults) {
       Object.entries(result.nodeResults).forEach(([id, er]) => {
         if (er.outputs !== undefined) S.nodeOutputs[id] = er.outputs;
-        if (er.error) S.nodeOutputs[id] = { ...(er.outputs || {}), error: er.error };
-        applyNodeVisualStatus(id, er.status, er.durationMs);
-        syncDestructureVisualsForUpstream(id, er.status, er.durationMs);
+        if (er.error && !(er.outputs && er.outputs.error)) {
+          S.nodeOutputs[id] = { ...(er.outputs || {}), error: er.error };
+        }
+        const softErr = !!(er.outputs && (er.outputs.error || er.outputs._error) && er.outputs.success !== true);
+        const effStatus = (er.status === 'completed' && softErr) ? 'failed' : er.status;
+        if (effStatus === 'completed' || effStatus === 'failed') {
+          if (typeof scheduleSettledNodeVisual === 'function') {
+            scheduleSettledNodeVisual(id, effStatus, er.durationMs, true);
+          } else {
+            applyNodeVisualStatus(id, effStatus, er.durationMs);
+            syncDestructureVisualsForUpstream(id, effStatus, er.durationMs);
+          }
+        } else {
+          applyNodeVisualStatus(id, effStatus, er.durationMs);
+          syncDestructureVisualsForUpstream(id, effStatus, er.durationMs);
+        }
       });
     }
 
-    if (result.finalOutputs && Object.keys(result.finalOutputs).length > 0) {
-      Object.entries(result.finalOutputs).forEach(([, outs]) => {
-        if (typeof outs === 'object' && outs !== null) {
+    if (result.display && typeof appendChatMessage === 'function') {
+      const disp = result.display;
+      const sessName = disp.session && disp.session.name;
+      if (sessName && typeof renameActiveChatSession === 'function') {
+        renameActiveChatSession(sessName);
+      }
+      const rawContent = disp.message ? disp.message.content : '';
+      const txt = typeof rawContent === 'string'
+        ? rawContent
+        : (rawContent !== null && rawContent !== undefined
+            ? (typeof formatReadableValue === 'function' ? formatReadableValue(rawContent) : String(rawContent))
+            : '');
+      appendChatMessage('assistant', txt, { display: disp, durationMs: result.durationMs });
+      setRunningVisual(false);
+    } else if (result.finalOutputs && Object.keys(result.finalOutputs).length > 0) {
+      const allEntries = Object.entries(result.finalOutputs);
+      const logEntries = allEntries.filter(([nid]) => {
+        const nd = $(nid);
+        return nd && normalizeType(nd.type) === 'Log';
+      });
+      const displayEntries = logEntries.length
+        ? logEntries
+        : allEntries.filter(([nid]) => {
+            const nd = $(nid);
+            const t = nd ? normalizeType(nd.type) : '';
+            return !['Context', 'Storage', 'Prompt_Builder', 'Message_Filter'].includes(t);
+          });
+      const targetEntries = displayEntries.length ? displayEntries : allEntries;
+      const chunks = [];
+      targetEntries.forEach(([, outs]) => {
+        const extracted = typeof extractMarkdownText === 'function' ? extractMarkdownText(outs) : null;
+        if (extracted !== null && extracted !== '') {
+          chunks.push(extracted);
+        } else if (typeof outs === 'object' && outs !== null) {
           Object.entries(outs).forEach(([, val]) => {
-            const disp = typeof val === 'string' ? val : JSON.stringify(val);
-            if (disp && disp !== 'null') logLine(disp, 'var(--text-focus)');
+            if (val === null || val === undefined) return;
+            if (typeof val === 'string') {
+              if (val.trim()) chunks.push(val);
+            } else {
+              const readable = typeof formatReadableValue === 'function' ? formatReadableValue(val) : String(val);
+              if (readable) chunks.push(readable);
+            }
           });
         }
       });
+      if (chunks.length && typeof appendChatMessage === 'function') {
+        appendChatMessage('assistant', chunks.join('\n\n'), { durationMs: result.durationMs });
+        setRunningVisual(false);
+      } else if (result.status === 'failed' && result.nodeResults && typeof appendChatMessage === 'function') {
+        const errs = Object.entries(result.nodeResults)
+          .filter(([, er]) => er.error || (er.outputs && (er.outputs.error || er.outputs._error) && er.outputs.success !== true))
+          .map(([id, er]) => {
+            const raw = er.error || (er.outputs && (er.outputs.error || er.outputs._error));
+            const msg = typeof raw === 'object' && raw !== null ? (raw.message || JSON.stringify(raw)) : String(raw);
+            return `[${id}] ${msg}`;
+          });
+        if (errs.length) appendChatMessage('error', errs.join('\n'));
+      }
     }
 
     if (result.status === 'success') {
@@ -280,12 +439,13 @@ async function executeWithPayload(initialInputs) {
       toast(`Status: ${result.status}`, 'warn');
     }
 
-    if (S.selId && S.activeTab === 'inspector') updIns();
-    if (S.activeTab === 'context') showContext(true);
-    if (S.activeTab === 'timeline') renderTimeline(true);
+    if (S.selId && typeof updIns === 'function') updIns();
+    if (S.mainView === 'context') showContext(true);
     renderMinimap();
   } catch (e) {
+    S._sseActive = false;
     stopFallbackPolling();
+    S.streamingChat = null;
     setRunningVisual(false);
     log(`✗ Request failed: ${e.message}`, 'var(--red)');
     toast('Execution error', 'error');
@@ -414,6 +574,7 @@ async function loadSubGraph(path) {
       subPath: S.activeSubGraphPath,
       nodes: JSON.parse(JSON.stringify(S.nodes)),
       edges: JSON.parse(JSON.stringify(S.edges)),
+      groups: JSON.parse(JSON.stringify(S.groups || [])),
       panX: S.panX, panY: S.panY, zoom: S.zoom,
     });
 
@@ -435,6 +596,13 @@ async function loadSubGraph(path) {
     S.bundleRootName = dirName;
     clearExecutionVisuals(true);
     loadFlowDataIntoCanvas(graph, loadLocalLayout());
+    if (typeof window.inferScriptNodePorts === 'function') {
+      S.nodes.forEach((n) => {
+        if (normalizeType(n.type) === 'Script_Node' && n.config && n.config.script) {
+          window.inferScriptNodePorts(n);
+        }
+      });
+    }
     renderBreadcrumb();
     pushHist();
     toast(`Opened sub-graph: ${dirName}`, 'success');
@@ -467,6 +635,9 @@ function navigateBreadcrumb(index) {
   const target = S.breadcrumbStack[index];
   S.nodes = JSON.parse(JSON.stringify(target.nodes));
   S.edges = JSON.parse(JSON.stringify(target.edges));
+  S.groups = JSON.parse(JSON.stringify(target.groups || []));
+  S.focusedGroupId = null;
+  S.hoverGroupId = null;
   S.panX = target.panX;
   S.panY = target.panY;
   S.zoom = target.zoom;
@@ -512,8 +683,12 @@ function closeShortcutsModal() {
 
   renderPalette('');
   setupCanvasEvents();
-  setupTerminalDrawer();
+  setupRightResizer();
   setupEditorEvents();
+  renderChatSessions();
+  if (typeof initChatShader === 'function') initChatShader();
+  if (typeof initChatDropzone === 'function') initChatDropzone();
+  switchMainView('chat');
   window.addEventListener('resize', () => xf());
   render();
   syncToolbarButtons();
@@ -523,9 +698,21 @@ function closeShortcutsModal() {
     if (online) {
       log('[API] Backend connected — syncing graph...', 'var(--green)');
       syncWithBackend();
+      if (window.AgenArcChat && typeof window.AgenArcChat.bootstrap === 'function') window.AgenArcChat.bootstrap();
     } else {
       log('[API] No backend detected — run: uv run agenarc visualize <agent>.agrc --port 8765', 'var(--orange)');
     }
   });
+  // Clear text cursor / focus when clicking non-editable blank areas (even when canvas mousedown calls preventDefault)
+  document.addEventListener('mousedown', (e) => {
+    const active = document.activeElement;
+    if (!active || active === document.body) return;
+    const isEditable = active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable;
+    if (!isEditable) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"], .md-menu, .ctx-combo-wrap')) return;
+    active.blur();
+  }, true);
+
   setInterval(() => checkApi(), 5000);
 })();

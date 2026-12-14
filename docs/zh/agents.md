@@ -2,44 +2,17 @@
 
 ## 目录
 
-1. [示例 Agents](#示例-agents)
-2. [什么是 .agrc Agent](#1-什么是-agrc-agent)
-3. [创建你的第一个 Agent](#2-创建你的第一个-agent)
-4. [目录结构详解](#3-目录结构详解)
-5. [manifest.json 完全指南](#4-manifestjson-完全指南)
-6. [flow.json 完全指南](#5-flowjson-完全指南)
-7. [节点类型详解](#6-节点类型详解)
-8. [模板语法](#7-模板语法)
-9. [VFS 虚拟文件系统](#8-vfs-虚拟文件系统)
-10. [运行和调试](#9-运行和调试)
-11. [事件插件](#10-事件插件)
-12. [完整示例](#11-完整示例)
-
----
-
-## 示例 Agents
-
-本目录包含以下示例 Agent：
-
-| Agent | 说明 | 关键特性 |
-|-------|------|----------|
-| **my_first_agent** | Agent 最小核心（ReAct 框架） | Thought → Action → Observation 循环与多轮记忆 |
-| **qq_bot_agent** | QQ 机器人 | Trigger + LLM_Task + 事件插件（serve 模式） |
-| **euchea** | PDF→代码生成 | Script_Node + LLM_Task + 热键插件（serve 模式） |
-
-### 运行示例
-
-```bash
-# 多轮对话（需 LLM）
-agenarc run examples/my_first_agent.agrc --input '{"payload":"Hello!"}'
-agenarc shell examples/my_first_agent.agrc
-
-# QQ 机器人（需 NapCat WebSocket）
-agenarc serve examples/qq_bot_agent.agrc
-
-# euchea（需 keyboard 库）
-agenarc serve examples/euchea.agrc
-```
+1. [什么是 .agrc Agent](#1-什么是-agrc-agent)
+2. [创建你的第一个 Agent](#2-创建你的第一个-agent)
+3. [目录结构详解](#3-目录结构详解)
+4. [manifest.json 完全指南](#4-manifestjson-完全指南)
+5. [flow.json 完全指南](#5-flowjson-完全指南)
+6. [节点类型详解](#6-节点类型详解)
+7. [模板语法](#7-模板语法)
+8. [VFS 虚拟文件系统](#8-vfs-虚拟文件系统)
+9. [运行和调试](#9-运行和调试)
+10. [事件插件](#10-事件插件)
+11. [实战教程：以 `examples/pi.agrc` 为参考构建生产级 ReAct Agent](#11-实战教程以-examplespiagrc-为参考构建生产级-react-agent)
 
 ---
 
@@ -58,6 +31,8 @@ agenarc serve examples/euchea.agrc
 
 本节创建一个支持多轮对话的 Agent，使用 Prompt_Builder 管理对话历史。
 
+> 提示：也可以直接用 `agenarc new my_agent.agrc --template react`（或 `minimal`）一键生成标准项目骨架。
+
 ### 步骤 1：创建目录结构
 
 ```
@@ -72,9 +47,13 @@ my_agent.agrc/
 
 ```json
 {
+  "manifest_version": "1.0",
   "name": "my_agent",
   "version": "1.0.0",
-  "entry": "flow.json"
+  "entry": "flow.json",
+  "permissions": {
+    "prompts": "r--"
+  }
 }
 ```
 
@@ -112,8 +91,8 @@ my_agent.agrc/
   "edges": [
     {"source": "trigger_1", "sourcePort": "payload", "target": "pb_user", "targetPort": "user"},
     {"source": "pb_user", "sourcePort": "messages", "target": "llm_1", "targetPort": "messages"},
-    {"source": "llm_1", "sourcePort": "content", "target": "pb_assistant", "targetPort": "assistant"},
-    {"source": "llm_1", "sourcePort": "content", "target": "log_1", "targetPort": "message"},
+    {"source": "llm_1", "sourcePort": "message", "target": "pb_assistant", "targetPort": "assistant"},
+    {"source": "llm_1", "sourcePort": "message.content", "target": "log_1", "targetPort": "message"},
     {"source": "pb_assistant", "target": "trigger_1"}
   ]
 }
@@ -134,10 +113,10 @@ my_agent.agrc/
 
 ```bash
 # 单次执行
-agenarc run my_agent.agrc --input '{"payload":"Hello"}'
+agenarc my_agent.agrc -i "Hello"
 
 # 交互式对话（多轮）
-agenarc shell my_agent.agrc
+agenarc my_agent.agrc --tui
 ```
 
 ---
@@ -182,60 +161,63 @@ agent_name.agrc/
 
 ## 4. manifest.json 完全指南
 
-### 完整字段说明
+`manifest.json` 是 `.agrc` 资产包的统一清单文件（规范版本 `1.0`），按职责拆分为**元数据**、`permissions`（VFS 路径权限）、`security`（安全策略）、`limits`（资源限额）与 `runtime`（运行时选项）五个顶层分区，由 `agenarc.protocol.manifest.load_manifest()` 统一解析与校验。
+
+### 标准完整示例（v1.0）
 
 ```json
 {
+  "manifest_version": "1.0",
   "name": "my_agent",
   "version": "1.0.0",
   "entry": "flow.json",
   "description": "我的第一个 Agent",
+  "author": "Your Name",
+
   "permissions": {
     "prompts": "r--",
     "scripts": "rw-",
     "assets": "r--",
-    "prompts/custom": "rwx",
-    "allowed_modules": ["os", "json", "re"],
+    "prompts/custom": "rwx"
+  },
+
+  "security": {
     "autonomy_level": "level_1",
+    "immutable_paths": [
+      "agrc://prompts/system.pt"
+    ]
+  },
+
+  "limits": {
     "gas_budget": 1000,
     "max_memory_mb": 128
   },
-  "immutable_anchors": [
-    {"node_id": "trigger_1", "reason": "Entry point cannot be modified"}
-  ],
-  "hot_reload": true
+
+  "runtime": {
+    "hot_reload": false,
+    "large_object_keys": []
+  }
 }
 ```
 
-### 字段详解
+### 顶层元数据字段
 
-| 字段 | 必填 | 类型 | 说明 |
-|------|------|------|------|
-| `name` | 是 | string | Agent 名称，只能包含字母、数字、下划线 |
-| `version` | 是 | string | 版本号，格式：X.Y.Z |
-| `entry` | 是 | string | 入口文件，通常是 "flow.json" |
-| `description` | 否 | string | Agent 描述 |
-| `permissions` | 否 | object | 权限配置 |
-| `immutable_anchors` | 否 | array | 不可变锚点列表（内核锁定） |
-| `hot_reload` | 否 | boolean | 是否启用热重载，默认 false |
+| 字段 | 必填 | 类型 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| `manifest_version` | 推荐 | string | `"1.0"` | 清单规范版本号，当前固定为 `"1.0"` |
+| `name` | 是 | string | `""` | Agent 名称（建议字母、数字、下划线） |
+| `version` | 是 | string | `"1.0.0"` | Agent 语义化版本号（`X.Y.Z`） |
+| `entry` | 是 | string | `"flow.json"` | 入口工作流文件路径 |
+| `description` | 否 | string | `""` | Agent 功能简介（`agenarc info` 会展示） |
+| `author` | 否 | string | `""` | 作者或维护者信息（`agenarc info` 会展示） |
+| `permissions` | 否 | object | `{}` | VFS 路径权限映射（纯 `路径 -> rwx` 字典） |
+| `security` | 否 | object | `{}` | 安全与自主等级策略 |
+| `limits` | 否 | object | `{}` | 沙箱求值与内存限额 |
+| `runtime` | 否 | object | `{}` | 运行时开关与状态优化选项 |
 
-### permissions 权限配置
+### `permissions`：VFS `rwx` 路径权限模型
 
-| 字段 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `prompts` | string | `---` | prompts 目录权限（rwx 格式） |
-| `scripts` | string | `---` | scripts 目录权限（rwx 格式） |
-| `assets` | string | `---` | assets 目录权限（rwx 格式） |
-| `{path}` | string | `---` | 自定义路径权限（子目录继承父目录） |
-| `allow_flow_modification` | boolean | false | 是否允许修改 flow.json（level_2+） |
-| `allow_manifest_modification` | boolean | false | 是否允许修改 manifest.json（level_3） |
-| `autonomy_level` | string | "level_1" | 信任式自主等级 |
-| `gas_budget` | integer | 1000 | 表达式求值的 Gas 上限 |
-| `max_memory_mb` | integer | 128 | SafeContext 内存限制（MB） |
-
-### VFS rwx 权限模型
-
-VFS 权限使用 Linux 风格的 rwx 格式，直接配置在 `permissions` 中：
+`permissions` **只存放目录/路径到 3 位 `rwx` 权限串的映射**（合法格式正则：`^[r-][w-][x-]$`），不再混放安全等级或限额字段：
 
 ```json
 {
@@ -251,41 +233,46 @@ VFS 权限使用 Linux 风格的 rwx 格式，直接配置在 `permissions` 中�
 | 权限字符 | 含义 |
 |---------|------|
 | `r` | 读取（read） |
-| `w` | 写入（write） |
+| `w` | 写入 / 修改 / 删除（write） |
 | `x` | 执行（execute） |
+| `-` | 禁止对应操作 |
 
-**权限继承**：子目录未配置时自动继承父目录权限。
+**核心规则**：
+- **权限继承**：子目录未单独配置时自动继承父目录权限。
+- **最小权限默认拒绝**：未配置的目录默认权限为 `---`（`list_dir()` 返回空列表，读写操作报错）。
+- **引擎强约束**：所有节点（包括 `Asset_Reader`、`Asset_Writer`、`LLM_Task` 加载 `agrc://`）均受引擎从 `manifest.json` 注入的 `_vfs_permissions` 约束，节点自身配置无法提权。
 
-**未配置的目录**：
-- 默认权限为 `---`（不可访问）
-- `list_dir()` 返回空列表（静默忽略）
-- 读写操作报错
+### `security`：安全与自主等级策略
 
-### autonomy_level 信任式自主等级
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `autonomy_level` | string | `"level_1"` | 自主等级：`level_0` \| `level_1` \| `level_2` \| `level_3` |
+| `immutable_paths` | string[] | `[]` | 不可变 `agrc://` 路径列表，内核禁止 `Asset_Writer` 修改或删除 |
+
+`autonomy_level` 等级说明：
 
 | 等级 | 说明 |
 |------|------|
-| `level_0` | Zero Knowledge - AI 感知不到 agrc:// 协议 |
-| `level_1` | Supervised - 仅表达式求值 |
-| `level_2` | Autonomous - 可修改 flow.json |
-| `level_3` | Self-Evolving - 最高权力 |
+| `level_0` | Zero Knowledge — Agent 无法感知与访问 `agrc://` VFS 协议 |
+| `level_1` | Supervised — 仅基础表达式求值（默认） |
+| `level_2` | Autonomous — 开放高阶表达式（如列表推导）与工作流自演化能力 |
+| `level_3` | Self-Evolving — 最高自主权限（仍受 `immutable_paths` 保护） |
 
-**注意**：Script_Node 默认使用 `developer` 模式（完全信任），不受 autonomy_level 限制。可通过 `script_trust_level` 配置覆盖。
+> **说明**：`Script_Node` 的执行沙箱由节点配置 `script_trust_level` 独立控制，默认为 `"trusted"`（安全语句子集 + `@tool` 装饰器，禁止 `import` 与双下划线属性），详见 [6.6 Script_Node](#66-script_node脚本节点)。
 
-### immutable_anchors 不可变锚点
+### `limits`：沙箱资源限额
 
-这是一个对象数组，指定哪些节点由内核强制锁定，即使 level_3 也不能修改：
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `gas_budget` | integer | `1000` | `ASTEvaluator` 表达式求值的最大操作步数（Gas 上限），必须为正整数 |
+| `max_memory_mb` | integer | `128` | `SafeContext` 表达式求值内存上限（MB），必须为正整数 |
 
-```json
-{
-  "immutable_anchors": [
-    {"node_id": "trigger_1", "reason": "Entry point cannot be modified"},
-    {"node_id": "audit_1", "reason": "Security audit node"}
-  ]
-}
-```
+### `runtime`：运行时选项
 
----
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `hot_reload` | boolean | `false` | 是否启用热重载 |
+| `large_object_keys` | string[] | `[]` | 声明需要走 Copy-on-Write 缓存的大对象状态键，避免在多节点间重复深拷贝 |
 
 ## 5. flow.json 完全指南
 
@@ -399,7 +386,7 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
 | `payload` | any | 原始输入或事件消息主载荷 |
-| `meta` | object | 标准化事件元数据（支持直接连线解构 `.source`、`.user_id`、`.group_id`、`.message`、`.message_type`、`.raw`、`.timestamp`、`.token`） |
+| `meta` | object | 通用事件元数据信封：固定包含核心字段（`.source`、`.event_type`、`.timestamp`、`.session_id`、`.raw`），并自动透传 `initial_inputs["meta"]` 及事件中的任意自定义字段（如 `.hotkey`、`.headers`） |
 
 ---
 
@@ -433,8 +420,8 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `message` | object | 结构化助手消息对象（可直接连入 `Prompt_Builder.assistant`；支持拖出或 `.` 解构为 `.content`、`.reasoning`、`.tool_calls`、`.has_tool_calls`） |
-| `response` | object | 完整结构化响应对象（包含 `content`、`reasoning`、`tool_calls`、`has_tool_calls`、`message`、`finish_reason`、`usage`、`provider`、`model` 等，支持 `.field` 解构） |
+| `message` | object | 结构化助手消息对象（可直接连入 `Prompt_Builder.assistant`；支持拖出或 `.` 解构为 `.content`、`.reasoning`、`.tool_calls`） |
+| `response` | object | 完整结构化响应对象（包含 `content`、`reasoning`、`tool_calls`、`message`、`finish_reason`、`usage`、`provider`、`model` 等，支持 `.field` 解构，推荐用 `response.finish_reason` 配合 `Router` 的 `matchRegex` 判断工具调用） |
 | `error` | object | 错误信息（请求失败时） |
 
 **config 配置项**：
@@ -444,19 +431,21 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 | `provider` | string | 必需 | 提供商名称（如 deepseek、openrouter），与 config.yaml 中的 providers 一致 |
 | `model` | string | provider.default_model | 模型名称，会覆盖 provider 的 default_model |
 | `temperature` | number | 0.7 | 温度参数，控制随机性（0-1） |
-| `max_tokens` | int | - | 最大输出 token 数 |
-| `thinking` | string \| bool | auto | 思考开关：`auto` \| `on` \| `off` |
-| `thinking_effort` | string | - | 思考强度：`none` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` |
+| `max_tokens` | int | 384000（Studio 默认） | 最大输出 token 数 |
+| `stream` | bool | true | 是否流式输出文本与推理片段 |
+| `thinking` | string \| bool | on（Studio 默认）/ auto（运行时） | 思考开关：`auto` \| `on` \| `off`（DeepSeek 思考模式下会自动为无推理字段的历史 assistant 消息回填 `reasoning_content`） |
+| `thinking_effort` | string | medium（Studio 默认） | 思考强度：`none` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` |
 | `thinking_budget` | int | - | 思考 token 预算（Anthropic / Qwen / OpenRouter / Gemini） |
-| `tools` | array \| object | - | 工具 schema 或 `plugin:` / `builtin:` 引用 |
+| `dialect` | string | auto | API 协议方言覆盖（`auto` \| `openai` \| `anthropic` \| `deepseek` \| `qwen` \| `openrouter` \| `gemini` \| `ollama`） |
+| `tools` | string \| array \| object | scripts/tools.py（Studio 默认） | 工具声明：支持直接指向 `agrc://scripts/*.py`（静态 AST 自动提取 `@tool` 函数 Schema），也兼容 `agrc://tools.json`、OpenAI JSON、`plugin:*` 与 `builtin:*` |
 | `tool_choice` | string \| object | auto | 工具选择策略（`auto` \| `none` \| `required`） |
-| `system_prompt` | string | - | 系统提示词（与 messages 列表区分） |
+| `system_prompt` | string | prompts/system.pt（Studio 默认） | 系统提示词（与 messages 列表区分，支持 `agrc://prompts/*.pt`） |
 
 ---
 
 ### 6.3 Prompt_Builder（消息构建器）
 
-**作用**：管理和追加对话消息历史，支持 user/assistant 交替检查。
+**作用**：按会话（`session_id`）隔离管理对话与工具消息历史，内置 `user`/`assistant` 交替保护，并支持在 ReAct 循环中以**单节点**自动重入。
 
 **示例**：
 
@@ -464,9 +453,10 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 {
   "id": "pb_1",
   "type": "Prompt_Builder",
+  "label": "消息历史",
   "config": {
     "history": "chat_history",
-    "max_history": 100
+    "max_history": 0
   }
 }
 ```
@@ -475,36 +465,84 @@ Plugin 作为事件源时，必须通过边连接到 Trigger，否则视为无�
 
 | 选项 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `history` | string | node ID | 历史记录键名，多个 PB 节点可通过相同键名共享历史 |
-| `max_history` | int | 100 | 最大消息数量，超出时保留最新的消息 |
+| `history` | string | node ID | 会话历史键名（存储在当前 `session_id` 作用域内，不同用户/群聊自动隔离） |
+| `max_history` | int | 0 | 最大保留消息数（`0` 表示不限制；`> 0` 时按上限裁剪，且不会在开头留下孤立的 `role="tool"` 消息） |
 
 **输入端口**：
 
 | 端口名 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `user` | string | null | 用户消息 |
-| `assistant` | any | null | 助手消息（支持纯文本 `string`，或来自 `LLM_Task.message` 的结构化 `object`） |
-| `tool_results` | any | null | 工具执行消息列表或结果（可与 `assistant` 同节点同时追加） |
+| `assistant` | any | null | 助手消息（纯文本或 `LLM_Task.message` 结构化对象） |
+| `tool_results` | any | null | 工具执行结果（可直接接收 `Script_Node` `@tool` 自动分发输出的 `role="tool"` 列表） |
 
 **输出端口**：
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `messages` | array | 完整的对话消息列表 |
+| `messages` | array | 完整对话消息列表 |
 
-**行为**：
-- 追加 user 或 assistant 消息到 `{history}.messages`
-- 安全检查：确保 user 和 assistant 交替出现
-- 超出 `max_history` 限制时，保留最新的消息
-- 不同 PB 节点可通过相同的 `history` 值共享对话历史
+**单节点 ReAct 循环与端口新鲜度**：
+- 引擎会追踪每个节点的上次执行水位（`_last_exec_seq`）与各入边的写入代次（`_input_seqs`）。当同一个 `Prompt_Builder` 在循环中被重入时，会自动忽略早于上次执行水位的陈旧端口（如首轮的 `trigger.payload`），仅追加本轮新到达的 `assistant` 与 `tool_results`。
+- 因此标准 ReAct 循环只需 **1 个 `Prompt_Builder`**（同时完全向后兼容多 `Prompt_Builder` 共享同一 `history` 键的写法）：
 
-**多轮对话示例**：
-
+```text
+Trigger.payload ──► Prompt_Builder.user
+                    Prompt_Builder.messages ──► LLM_Task.messages
+                                                LLM_Task.response.finish_reason ──► Router.input
+                                                Router.tool ──► Script_Node (agrc://scripts/tools.py)
+                                                LLM_Task.response.tool_calls ──► Script_Node.input
+                                                LLM_Task.message ──────────────► Prompt_Builder.assistant
+                                                Script_Node.result ────────────► Prompt_Builder.tool_results
 ```
-trigger.payload ──→ pb_user ──→ llm ──→ pb_assistant ──→ trigger
-```
 
-其中 `pb_user` 和 `pb_assistant` 配置相同的 `history` 键值以共享对话历史。
+---
+
+### 6.3.1 Message_Filter（消息过滤与上下文管理）
+
+**作用**：显式、零代码的消息历史变换节点，用于对 `messages` 数组或 `ctx`（`session` 作用域）中的对话上下文进行清洗、裁剪与截断（引擎不做隐式思维链剥离，完全由图编排显式控制）。
+
+**典型用法**：
+- **视图过滤**：直接插在 `Prompt_Builder.messages → Message_Filter → LLM_Task.messages` 之间，默认只清洗上一轮思维链、保留当前 turn 思维链与全部 `tool_calls`/`tool` 消息。
+- **原地操作 `ctx`**：配置 `history: "chat_history"` + `write_back: true`（或搭配 `Context`（`scope: "session"`）），将清洗后的上下文直接写回会话历史。
+
+**输入端口**：`messages`（array，可选；未连线且配置了 `history` 时直接读取 `ctx` 的 `session` 作用域）。
+
+**输出端口**：`messages`（array，变换后的消息列表）。
+
+**配置选项**：
+
+| 选项 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `scope` | string | `"before_last_user"` | 作用范围：`before_last_user`（仅历史轮次，保留当前 turn）、`all`（全部消息）、`last_turn`（仅当前轮） |
+| `strip_fields` | string \| list | `"reasoning_content"` | 要剥离的字段名（逗号分隔或数组），保留 `content`、`tool_calls` 与 `role="tool"` |
+| `keep_last_turns` | int | `0` | 按完整 `user` 轮次保留最近 N 轮（`0` 不裁剪，保留开头 `system` 消息） |
+| `drop_roles` | string \| list | `""` | 可选要移除的角色列表 |
+| `truncate_tool_chars` | int | `0` | 截断作用域内 `role="tool"` 的 `content` 最大字符数（`0` 不截断） |
+| `history` | string | `""` | 可选 `session` 上下文键名（如 `"chat_history"`） |
+| `write_back` | boolean | `false` | 开启后将清洗结果直接写回 `ctx` 的 `session[history]` |
+
+---
+
+### 6.3.2 String_Op（零代码字符串处理）
+
+**作用**：零代码字符串与文本变换节点，覆盖清洗、替换、正则提取、切分/拼接、模板插值、切片截断以及 JSON 解析/序列化。
+
+**输入端口**：`text`（any，主输入文本或集合）、`extra`（any，可选辅助输入，用于 `concat`/`join`/`template`）。
+
+**输出端口**：`result`（any，变换结果）、`matched`（boolean，是否命中匹配或结果非空）、`length`（number，结果长度）。
+
+**核心配置项**：
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `operation` | string | `"trim"` | `trim`、`replace`、`regex_extract`、`regex_findall`、`split`、`join`、`concat`、`template`、`slice`、`lower`、`upper`、`contains`、`startswith`、`endswith`、`truncate`、`json_parse`、`json_stringify` |
+| `pattern` / `replacement` | string | `""` | 查找子串/正则与替换文本 |
+| `separator` | string | `""` | `split` / `join` / `concat` 分隔符 |
+| `template` | string | `""` | 模板字符串（如 `User: {text} \| Extra: {extra}`） |
+| `prefix` / `suffix` | string | `""` | 前缀与后缀（或 `truncate` 省略符） |
+| `regex` / `ignore_case` | boolean | `false` | 是否启用正则与忽略大小写 |
+| `start` / `end` / `max_length` / `group` | number | — | 切片起止下标、最大截断长度、正则捕获组序号 |
 
 ---
 
@@ -517,6 +555,7 @@ trigger.payload ──→ pb_user ──→ llm ──→ pb_assistant ──→
 - `condition.output` 是标签，与 `edge.sourcePort` 匹配
 - 可以是任意字符串：`"A"`、`"exit"`、节点 ID 等
 - **多输出**：所有满足条件的分支都会输出，并行执行
+- **默认无上限循环**：`config.max_iterations` 默认为 `0`（不设迭代上限）；若显式设置正整数上限，可通过 `config.on_max_iterations` 选择 `"fallback"`（默认，写入 `run` 态 `_loop_exhausted=True` 并优雅切到 `default` 分支）或 `"error"`（抛出 `RuntimeError`）。节点内可通过 `context.iteration` / `_ctx.iteration` 读取当前轮次
 
 **示例**：
 
@@ -719,117 +758,120 @@ trigger → counter_init → router_1
 
 ---
 
-### 6.5 Memory_I/O（记忆 I/O）
+### 6.5 Storage（持久化记忆）
 
-**作用**：读写持久化存储。
+**作用**：跨运行、跨进程重启的长期持久化 KV 存储（默认落盘至 `~/.agenarc/memory/<agent_id>/`，可通过环境变量 `AGENARC_MEMORY_DIR` 或 `config.yaml` 的 `memory.dir` 覆盖，写入采用临时文件原子替换）。
 
 **示例**：
 
 ```json
 {
   "id": "memory_1",
-  "type": "Memory_I/O",
-  "label": "记忆",
-  "inputs": [
-    {"name": "key", "type": "string"},
-    {"name": "value", "type": "any"}
-  ],
-  "outputs": [
-    {"name": "value", "type": "any"},
-    {"name": "success", "type": "boolean"}
-  ]
+  "type": "Storage",
+  "label": "保存用户偏好",
+  "config": {
+    "mode": "write",
+    "namespace": "user_profile",
+    "key": "preferences",
+    "ttl": 0,
+    "transactional": false
+  }
 }
 ```
 
 **输入端口**：
 
-| 端口名 | 类型 | 说明 |
-|--------|------|------|
-| `key` | string | 存储键名 |
-| `value` | any | 要存储的值（写模式） |
+| 端口名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `key` | string | `""` | 存储键名（未连线时回退到 `config.key`；`list` 模式下作为前缀过滤） |
+| `value` | any | null | 写入 / 追加 / 合并的值 |
+| `default` | any | null | `read` 未命中或已过期时返回的默认值 |
 
 **输出端口**：
 
 | 端口名 | 类型 | 说明 |
 |--------|------|------|
-| `value` | any | 读取的值 |
-| `success` | boolean | 操作是否成功 |
-
----
-
-### 6.6 Script_Node（脚本节点）
-
-**作用**：执行自定义 Python 脚本。脚本代码通过 config 配置，输入端口接收上游数据。
-
-**示例**：
-
-```json
-{
-  "id": "script_1",
-  "type": "Script_Node",
-  "label": "处理",
-  "outputs": [
-    {"name": "result", "type": "any"},
-    {"name": "success", "type": "boolean"},
-    {"name": "error", "type": "string"}
-  ]
-}
-```
-
-**输入端口**：
-
-| 端口名 | 类型 | 说明 |
-|--------|------|------|
-| `input` | any | 从上游节点接收的数据 |
-
-**输出端口**：
-
-| 端口名 | 类型 | 说明 |
-|--------|------|------|
-| `result` | any | 脚本执行结果 |
-| `success` | boolean | 是否成功 |
-| `error` | string | 错误信息 |
+| `value` | any | 读取的值、写入后的最新值，或 `list` 模式返回的键列表 |
+| `success` | boolean | 操作是否成功（`read`/`delete` 未命中时为 `false`） |
 
 **config 配置项**：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| `script` | string | "" | 要执行的 Python 代码（必填） |
-| `timeout` | integer | 30 | 超时时间（秒） |
-| `script_trust_level` | string | "developer" | 信任级别 |
+| `mode` | string | `"read"` | `read`（读取）、`write`（覆盖写）、`append`（追加到列表或字符串）、`merge`（浅合并字典）、`delete`（删除）、`list`（按前缀列键） |
+| `scope` | string | `"agent"` | 隔离作用域：`agent`（同 Agent 跨会话共享）、`session`（按 `agent_id + session_id` 隔离）、`ephemeral`（仅内存不落盘） |
+| `namespace` | string | `"default"` | 命名空间分桶（对应独立 JSON 文件，如 `facts`、`user_profile`） |
+| `key` | string | `""` | 静态回退键名（未连接 `key` 输入端口时生效） |
+| `ttl` | number | `0` | 可选过期秒数（`0` 表示永不过期；读取/列键时自动惰性清理） |
+| `transactional` | boolean | false | 开启后暂存变更，仅在整张图执行成功时原子提交落盘，失败自动回滚 |
 
-**脚本示例**：
+**会话发现与 History 展示约束**：
 
-```python
-# 获取输入
-text = context.get('input', '')
+- **后端只读索引**：后端接口（`GET /api/sessions`）仅以只读方式扫描 `<memory_root>/<agent_id>/sessions/<session_id>/` 目录，返回 `id`（`sessionId`）、`name`（来自该目录下的 `_session.json`）与 `updatedAt`，**禁止**后端直接读取或猜测业务 KV 中的 `history` 字段。
+- **`session_name` 自动落盘与默认标题回退**：当图内 `Display` 节点输出非空 `session_name` 时，运行时会自动持久化至 `<memory_root>/<agent_id>/sessions/<session_id>/_session.json`（`_` 前缀与用户 `Storage` 命名空间隔离）；若首次非 `dry_run` 运行未显式输出 `session_name`，会自动截取用户首条输入的前 20 个字符作为默认会话标题落盘。
+- **通过 `dry_run` 空执行获取 `history` 与会话管理接口**：对话 `history` 完全归属于 Flow 本身。前端切换历史会话时调用 `POST /api/sessions/history` 以 `dry_run=True` 触发空执行（`Storage` 只读不写、`LLM_Task` 直接短路返回 `finish_reason="stop"` 与 `message=None`、`Prompt_Builder` 忽略空 `user`），由 Flow 自行读出 `history` 交给 `Display` 渲染；同时提供 `POST /api/sessions/rename` 与 `POST /api/sessions/delete` 管理会话。
 
-# 处理
-words = text.split()
-word_count = len(words)
+---
 
-# 返回结果
-result = {
-    'word_count': word_count,
-    'upper': text.upper(),
-    'lower': text.lower()
+### 6.6 Script_Node（脚本节点）
+
+**作用**：执行内联或 `agrc://scripts/*.py` Python 脚本，支持统一变量契约与 `@tool` 工具自动分发。
+
+**示例（单文件同时作为 LLM 工具定义与执行器）**：
+
+```json
+{
+  "id": "exec_tools",
+  "type": "Script_Node",
+  "label": "执行工具",
+  "config": {
+    "script": "agrc://scripts/tools.py",
+    "timeout": 30,
+    "script_trust_level": "trusted"
+  }
 }
 ```
 
-**可用的上下文变量**：
+**输入 / 输出端口**：
+- 输入：`input`（`any`，上游传入数据，例如 `LLM_Task.response.tool_calls`）
+- 输出：`result`（`any`）、`success`（`boolean`）、`error`（`string`）
+
+**config 配置项**：
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `script` | string | `""` | 内联 Python 代码或 `agrc://scripts/*.py` 路径 |
+| `timeout` | integer | `30` | 单次执行超时时间（秒） |
+| `script_trust_level` | string | `"trusted"` | 信任等级：`locked`（仅 AST 表达式）\| `trusted`（默认，安全语句与 `@tool`，禁 `import`）\| `developer`（完整本地 Python 运行时） |
+
+**统一变量契约（表达式与语句模式一致）**：
 
 | 变量 | 说明 |
 |------|------|
-| `context` | 执行上下文对象 |
-| `input` | 输入端口的值 |
+| `input` | 主输入端口值（等价于 `inputs.get("input")`） |
+| `inputs` / `_inputs` | 完整输入端口字典（兼容旧版 `_inputs`） |
+| `result` / `_result` | 显式返回值（优先级：非 `None` 的 `_result` > 显式赋值的 `result` > `@tool` 自动分发） |
+| `context` / `_ctx` | 执行上下文，支持分层状态 `get_session`/`set_session`、`get_run`/`set_run` 与当前循环轮次 `iteration`、`session_id` |
+| `tool` | 内置 `@tool` 装饰器（支持 `@tool`、`@tool("alias")`、`@tool(name=..., description=...)`） |
 
-**信任级别**：可通过 `config.script_trust_level` 配置。
+**单文件 `@tool` 脚本示例（零 `tools_schema.json`，零手动分发循环）**：
 
-| trust_level | 说明 |
-|-------------|------|
-| `locked` | 仅支持表达式，拒绝语句 |
-| `trusted` | 支持安全语句执行 |
-| `developer` | **默认**，完全信任所有 Python 代码 |
+```python
+@tool
+def multiply(x: int, y: int) -> dict:
+    """
+    计算两个整数的乘积。
+
+    Args:
+        x: 左操作数。
+        y: 右操作数。
+    """
+    return {"product": x * y}
+```
+
+将该文件保存为 `scripts/tools.py` 后，同时配到 `LLM_Task.config.tools = "agrc://scripts/tools.py"` 和 `Script_Node.config.script = "agrc://scripts/tools.py"`：
+1. `LLM_Task` 会通过静态 AST 自动提取 OpenAI function schema（含类型注解、`Literal` 枚举、默认值与 docstring 参数说明），不执行脚本。
+2. `Script_Node` 在未显式赋值 `result`/`_result` 时，自动解析 `input` 中的 `tool_calls`（支持同步与 `async def`、自动隔离单个工具异常为 `{"error": ...}`），直接输出 `[{"role": "tool", "tool_call_id": ..., "name": ..., "content": ...}]` 接入 `Prompt_Builder.tool_results`。
 
 ---
 
@@ -932,54 +974,21 @@ result = {
 
 ---
 
-### 6.9 Context_Set（设置上下文）
+### 6.9 Context（内存上下文操作）
 
-**作用**：向全局上下文写入变量。
-
-**示例**：
-
-```json
-{
-  "id": "set_ctx",
-  "type": "Context_Set",
-  "label": "设置变量",
-  "inputs": [
-    {"name": "key", "type": "string"},
-    {"name": "value", "type": "any"}
-  ],
-  "outputs": [
-    {"name": "success", "type": "boolean"}
-  ]
-}
-```
-
-**输入端口**：
-
-| 端口名 | 类型 | 说明 |
-|--------|------|------|
-| `key` | string | 变量名 |
-| `value` | any | 变量值 |
-
----
-
-### 6.10 Context_Get（获取上下文）
-
-**作用**：从全局上下文读取变量。
+**作用**：与 `Storage` 完全对称的平坦内存 `ctx` 统一操作节点，支持点路径与负索引寻址（如 `chat_history`、`user.profile.lang`、`chat_history[-1].content`、`sub_a.chat_history`）以及零代码数据结构操作。`ctx` 本身不做内部作用域隔离，`SubGraph` 执行时自动挂载到 `<node_id>` 子路径（可通过 `ctx_mount: "/"` 显式共享根 `ctx`）。
 
 **示例**：
 
 ```json
 {
-  "id": "get_ctx",
-  "type": "Context_Get",
-  "label": "获取变量",
-  "inputs": [
-    {"name": "key", "type": "string"},
-    {"name": "default", "type": "any", "default": null}
-  ],
-  "outputs": [
-    {"name": "value", "type": "any"}
-  ]
+  "id": "ctx_1",
+  "type": "Context",
+  "label": "读取会话历史",
+  "config": {
+    "mode": "read",
+    "key": "chat_history"
+  }
 }
 ```
 
@@ -987,12 +996,100 @@ result = {
 
 | 端口名 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| `key` | string | - | 变量名 |
-| `default` | any | null | 默认值（变量不存在时返回） |
+| `key` | string | `""` | 键名或路径（未连线时回退 `config.key`；`list` 模式作前缀过滤） |
+| `value` | any | null | `write` / `append` / `extend` / `merge` / `inc` 的操作值 |
+| `default` | any | null | `read` 未命中时的回退默认值 |
+
+**输出端口**：
+
+| 端口名 | 类型 | 说明 |
+|--------|------|------|
+| `value` | any | 读取到的值、修改后的最新值，或 `list` 模式返回的键列表 |
+| `success` | boolean | 操作是否成功（`read` / `delete` 未命中时为 `false`） |
+
+**配置选项**：
+
+| 选项 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `mode` | string | `"read"` | `read`、`write`、`append`、`extend`、`merge`、`inc`（默认 `+1`）、`slice`（配合 `start`/`end`）、`delete`、`list`、`clear` |
+| `key` | string | `""` | 静态回退键名或路径 |
+| `start` / `end` | int | null | `slice` 模式的起止下标（支持负索引，如 `start: -10`） |
 
 ---
 
+### 6.10 Display（统一展示与自定义 Chat 协议）
 
+**作用**：将流程输出与具体聊天界面解耦的终端渲染节点。既支持通过统一 `data` 端口传入结构化对象，也支持连接细粒度可选端口，最终归一化为干净的 v1.0 `DisplayEnvelope`（无顶层冗余旧字段，无平铺 `reasoning`/`tool_calls`/`tool_results`，所有中间推理与工具调用统一按轮次存放在 `message.steps` 中）。
+
+**输入端口（全部可选）**：
+
+| 端口名 | 类型 | 说明 |
+|--------|------|------|
+| `data` | any | 统一结构化 Display 数据或自定义 UI 载荷 |
+| `view` | string | 目标前端渲染器 ID（默认 `"chat"`） |
+| `content` | any | 主回复正文（Markdown/文本） |
+| `reasoning` | string | 思考过程（自动归入 `message.steps`） |
+| `tool_calls` | array | 模型发起的工具调用列表（自动归入 `message.steps`） |
+| `tool_results` | array | 工具执行返回结果（自动归入 `message.steps`） |
+| `session_name` | string | 会话标题（自动持久化至 `_session.json`） |
+| `history` | array | 当前会话历史消息列表（供 `dry_run` 空运行切换会话时渲染） |
+| `usage` | object | Token / 模型耗时统计 |
+| `attachments` | array | 文件/图片/附件列表 |
+| `sources` | array | 引用来源列表 `[{title, url}]` |
+| `suggestions` | array | 后续建议快捷回复 |
+| `error` | any | 显式展示的错误信息 |
+| `meta` | object | 扩展元数据 |
+
+**配置选项**：
+
+| 选项 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `view` | string | `"chat"` | 默认渲染器 ID |
+| `mode` | string | `"replace"` | `replace`（单次运行内按轮次累积 `message.steps`）或 `overwrite`（仅保留当轮） |
+| `sender` | string | `""` | 多 Agent 场景下的发送者署名（单 Agent 留空即可） |
+| `collect_errors` | boolean | `true` | 自动收集本轮运行错误总线 `_run_errors` |
+
+**干净 v1.0 `DisplayEnvelope` 协议结构**：
+
+```json
+{
+  "schema_version": "1.0",
+  "type": "display",
+  "node_id": "display_15",
+  "status": "ok",
+  "view": "chat",
+  "session": { "id": "s1", "name": "会话标题" },
+  "message": {
+    "role": "assistant",
+    "sender": null,
+    "content": "回复正文",
+    "steps": [
+      {
+        "reasoning": "第 1 轮思考",
+        "tool_calls": [{ "id": "tc1", "name": "grep", "arguments": {} }],
+        "tool_results": [{ "tool_call_id": "tc1", "name": "grep", "content": "..." }]
+      }
+    ],
+    "attachments": [],
+    "sources": [],
+    "suggestions": [],
+    "errors": [],
+    "usage": null
+  },
+  "history": null,
+  "data": null,
+  "meta": {}
+}
+```
+
+**自定义 Chat 界面接入**：
+
+Web Studio 通过 `window.AgenArcChat` 桥接层与 `GET /api/chat-ui/config`、`GET /api/bundle-ui/{subpath}`（严格限定于 `<bundle_root>/ui/` 目录）自动发现并挂载自定义 Chat UI：
+
+1. **独立 HTML 页面（推荐）**：在 `.agrc` 包中放置 `ui/chat.html`（或在 `manifest.json` 中配置 `"ui": { "chat": "ui/chat.html" }`），以沙箱 iframe 挂载，通过 `postMessage` 接收 `agenarc:snapshot` / `agenarc:stream` / `agenarc:display` 并发送 `agenarc:action`（`sendMessage`、`newSession`、`selectSession`、`renameSession`、`deleteSession`）。
+2. **JS 渲染插件**：放置 `ui/chat.js` 并调用 `window.AgenArcChat.registerRenderer(id, { mount, render, onStream, onDisplay, unmount })`。
+
+---
 
 ### 6.11 Plugin（自定义插件算子）
 
@@ -1177,11 +1274,11 @@ Event Source (NapCat/Webhook/Timer)
 
 **使用方式**：
 
-事件插件通过 `agenarc serve` 命令启动，而不是作为节点：
+事件插件通过 `agenarc <agent.agrc> --serve` 命令启动，而不是作为节点：
 
 ```bash
 # 启动事件服务（插件自动检测）
-agenarc serve qq_agent.agrc
+agenarc qq_agent.agrc --serve
 
 # 停止服务：Ctrl+C
 ```
@@ -1429,10 +1526,18 @@ providers:
 | Anthropic | `https://api.anthropic.com` | claude-3-5-sonnet-20240620 |
 | Ollama (本地) | `http://localhost:11434/v1` | llama2, mistral |
 
+也可通过 CLI 直接查看已配置的 Provider 与拉取远端可用模型列表（Web Studio 的 `LLM_Task` 检查器也会通过 `/api/llm/providers` 与 `/api/llm/models` 动态同步下拉列表）：
+
+```bash
+agenarc models              # 列出所有已配置 Provider 及可用模型
+agenarc models deepseek     # 查询指定 Provider 的模型列表
+agenarc models --json       # 以 JSON 格式输出
+```
+
 ### 9.2 运行命令
 
 ```bash
-agenarc run <agent-path> --input '<json>'
+agenarc <agent-path> --input '<json>'
 ```
 
 ### 9.3 输入格式
@@ -1470,7 +1575,7 @@ agenarc run <agent-path> --input '<json>'
 交互式 Shell 允许你以 REPL 模式运行 Agent，无需每次输入完整的 JSON：
 
 ```bash
-agenarc shell examples/my_first_agent.agrc
+agenarc examples/pi.agrc --tui
 ```
 
 **输入格式**：
@@ -1493,8 +1598,8 @@ Shell 根据 flow.json 的结构决定会话行为：
 
 | 命令 | 说明 |
 |------|------|
-| `:reset` | 重置会话，开启新对话（清空 context） |
-| `:quit` / `:exit` | 退出 Shell |
+| `/reset` / `/new` | 重置会话，开启新对话（清空 context） |
+| `/quit` / `/exit` | 退出 Shell |
 
 **`_session_first_run` 模板变量**：
 
@@ -1503,7 +1608,7 @@ Shell 根据 flow.json 的结构决定会话行为：
 | 值 | 含义 | 模板用法 |
 |--------|------|------|
 | `true` | 会话首次执行 | `{% if context._session_first_run %}欢迎！{% endif %}` |
-| `false` | 会话后续执行 | 直接对话、读取 Memory_I/O |
+| `false` | 会话后续执行 | 直接对话、读取 Storage |
 
 **示例会话**：
 
@@ -1511,13 +1616,13 @@ Shell 根据 flow.json 的结构决定会话行为：
 ==================================================
 AgenArc Interactive Shell
 ==================================================
-Agent: examples/my_first_agent.agrc
+Agent: examples/pi.agrc
 Context persists during session, resets on new session
 Type input and press Enter to execute
   - Plain text: treated as payload
   - JSON object: used as full payload
-Commands: :quit/:exit to exit, :reset to start new session
-          :info to show agent info, :logs to toggle logs
+Commands: /quit, /exit to exit, /reset to start new session
+          /info to show agent info, /logs to toggle logs
 ==================================================
 
 > Hello
@@ -1526,13 +1631,13 @@ Commands: :quit/:exit to exit, :reset to start new session
 > World
 [AGENARC] {'messages': [{'role': 'user', 'content': 'Hello'}, {'role': 'assistant', 'content': '...'}, {'role': 'user', 'content': 'World'}]}
 
-> :reset
+> /reset
 Session reset (new conversation started).
 
 > Hello again
 [AGENARC] Hello again from AgenArc!
 
-> :quit
+> /quit
 Goodbye!
 ```
 
@@ -1601,11 +1706,11 @@ session_state.set_global("_session_first_run", False) # 可通过模板读取
 
 ### 10.2 服务模式
 
-使用 `agenarc serve` 命令启动后台服务，事件插件会在收到事件时触发图执行：
+使用 `agenarc <agent.agrc> --serve` 命令启动后台服务，事件插件会在收到事件时触发图执行：
 
 ```bash
 # 启动事件服务（插件自动检测）
-agenarc serve <agent.agrc>
+agenarc <agent.agrc> --serve
 
 # 停止服务：Ctrl+C
 ```
@@ -1643,7 +1748,7 @@ serve 命令启动时会自动扫描 `plugins/` 子目录，读取每个 `agenar
 
 ```bash
 # 使用 bundle 内嵌事件插件
-agenarc serve examples/euchea.agrc
+agenarc examples/euchea.agrc --serve
 ```
 
 ### 10.5 标准化事件格式
@@ -1776,137 +1881,67 @@ QQ 插件支持以下配置（在 `agenarc.json` 中）：
 
 ---
 
-## 11. 完整示例
+## 11. 实战教程：以 `examples/pi.agrc` 为参考构建生产级 ReAct Agent
 
-### 11.1 qq_bot_agent.agrc - QQ 机器人
+本节不再重复粘贴 `examples/` 中的完整 JSON 文件，而是以 `examples/pi.agrc` 为蓝本，拆解一个生产级 Coding Agent 的五个核心设计模式，帮助你从零搭出可维护的 `.agrc` 流程图。
 
-**目录结构**：
+### 11.1 拆分资产包职责（Prompt / Tools / SubGraph 分离）
 
-```
-qq_bot_agent.agrc/
-├── manifest.json
-├── flow.json
-└── prompts/
-    └── system.pt
-```
+把提示词、工具逻辑、水位检测和子任务拆到各自目录，让 `flow.json` 只负责编排数据流与控制流：
 
-**manifest.json**：
+- **`prompts/system.pt`**：系统指令与工作规范，由 `LLM_Task` 通过 `agrc://prompts/system.pt` 加载。
+- **`scripts/tools.py`**：集中定义 `@tool` 工具函数（`pi.agrc` 中实现了 `read`/`write`/`edit`/`bash`/`grep`/`find`/`ls` 7 个工具）。
+- **`scripts/compact_guard.py`**：轻量水位检测脚本，估算当前上下文占比并输出是否需要压缩。
+- **`sub/compact.agrc/`**：把“长上下文摘要压缩”封装成独立子图（`SubGraph`），与主图状态隔离。
 
-```json
-{
-  "name": "qq_bot_agent",
-  "version": "1.0.0",
-  "entry": "flow.json",
-  "permissions": {
-    "allow_prompt_read": true
-  },
-  "autonomy_level": 1
-}
-```
+### 11.2 会话历史恢复与 `dry_run` 空运行兼容
 
-**flow.json**：
+不要让前端或后端绕过流程图去猜 KV 存储结构，而是把“读历史 → 清洗 → 组装 → 写回”显式画在图里：
 
-```json
-{
-  "version": "1.0.0",
-  "nodes": [
-    {
-      "id": "trigger",
-      "type": "Trigger",
-      "label": "接收事件"
-    },
-    {
-      "id": "user_history",
-      "type": "Prompt_Builder",
-      "label": "构建对话",
-      "config": { "history": "qq_history", "max_history": 100 }
-    },
-    {
-      "id": "llm_task",
-      "type": "LLM_Task",
-      "label": "LLM 对话",
-      "config": {
-        "provider": "deepseek",
-        "model": "deepseek-chat",
-        "system_prompt": "你是一个友好的 QQ 机器人助手。",
-        "temperature": 0.7
-      }
-    },
-    {
-      "id": "join",
-      "type": "Join",
-      "label": "合并数据",
-      "config": { "strategy": "merge" }
-    },
-    {
-      "id": "assistant_history",
-      "type": "Prompt_Builder",
-      "label": "构建对话",
-      "config": { "history": "qq_history", "max_history": 100 }
-    },
-    {
-      "id": "send_reply",
-      "type": "Plugin",
-      "label": "发送回复",
-      "config": {
-        "plugin": "qq_reply",
-        "function": "QQ_Reply_Operator"
-      }
-    },
-    {
-      "id": "log_output",
-      "type": "Log",
-      "label": "输出日志"
-    }
-  ],
-  "edges": [
-    { "source": "trigger", "sourcePort": "payload", "target": "user_history", "targetPort": "user" },
-    { "source": "user_history", "sourcePort": "messages", "target": "llm_task", "targetPort": "messages" },
-    { "source": "trigger", "sourcePort": "meta.user_id", "target": "send_reply", "targetPort": "user_id" },
-    { "source": "trigger", "sourcePort": "meta.message_type", "target": "send_reply", "targetPort": "message_type" },
-    { "source": "trigger", "sourcePort": "meta.group_id", "target": "send_reply", "targetPort": "group_id" },
-    { "source": "llm_task", "sourcePort": "message.content", "target": "send_reply", "targetPort": "message" },
-    { "source": "llm_task", "sourcePort": "message.content", "target": "log_output", "targetPort": "data" },
-    { "source": "llm_task", "sourcePort": "message", "target": "assistant_history", "targetPort": "assistant" },
-    { "source": "assistant_history", "target": "trigger" }
-  ]
-}
-```
+1. **读取与清洗**：入口触发后，用 `Storage`（`mode: "read", scope: "session"`）读出历史列表，再经 `Message_Filter` 剥离 `reasoning_content` 等冗余字段，写入 `Context`（`scope: "session"`）。
+2. **组装上下文**：`Prompt_Builder` 绑定同一个 `history` 键，接收 `trigger.payload` 并输出完整 `messages`。
+3. **自动兼容前端切换会话**：当用户在 Web Studio 侧边栏点击旧会话时，后端以 `dry_run=True` 跑一遍这张图——`Storage` 只读不写、`LLM_Task` 直接短路、`Prompt_Builder` 忽略空输入，最终由 `Display.history` 把该会话的历史原样交还前端。
 
-**运行**：
+### 11.3 用 `SubGraph` 做上下文水位保护（80% 自动压缩）
+
+多轮 ReAct 工具输出很容易撑爆上下文窗口。在 `Prompt_Builder` 与 `LLM_Task` 之间插入一段“守卫 + 子图压缩”链路：
+
+1. **`ctx_guard`（`Script_Node`）**：统计 `messages` 长度/估算 Token，超过阈值（如 80%）时输出触发标记。
+2. **`compact_router`（`Router`）**：未超限直接放行到 `LLM_Task`；超限时路由到 `SubGraph`（`sub/compact.agrc`）。当模型返回 `finish_reason == "length"` 且上下文占用过高但输出仍有限（可恢复的长度截断）时，也会触发一次压缩后重试。
+3. **子图摘要回写**：`sub/compact.agrc` 在独立上下文里优先按安全 `user` 边界（单轮长工具链时退回到有界 `assistant` 边界）切分历史并跑完摘要，返回压缩后的 `messages` 并同步写回 `Context` 与 `Storage`，再继续进入主 `LLM_Task`。
+
+### 11.4 单文件 `@tool` 与单 `Prompt_Builder` ReAct 循环
+
+1. **一处定义，两处复用**：同时把 `LLM_Task.config.tools` 和 `Script_Node.config.script` 指向 `agrc://scripts/tools.py`。`LLM_Task` 会静态提取所有 `@tool` 的 OpenAI Schema；`Script_Node` 收到 `tool_calls` 后自动分发执行并输出标准 `role="tool"` 结果列表。
+2. **基于 `finish_reason` 驱动循环**：`Router` 读取 `llm.response.finish_reason`——命中 `tool_calls` 时进入 `exec_tools` 执行工具，再把 `llm.message` 与 `exec_tools.result` 送回 `Prompt_Builder` 开启下一轮；命中 `stop` 时跳出循环。
+3. **端口水位防重入冲突**：由于引擎跟踪每个节点的 `_last_exec_seq` 与入边 `_input_seqs`，循环重入 `Prompt_Builder` 时会自动忽略首轮陈旧的 `trigger.payload`，只追加新到达的 `assistant` 与 `tool_results`。
+
+### 11.5 持久化落盘与 `Display` v1.0 解耦展示
+
+循环结束后做两件事：
+
+1. **持久化**：将最终 `messages` 通过 `Storage`（`mode: "write", scope: "session"`）写回磁盘。
+2. **统一输出**：连入 `Display` 节点（`content`、`reasoning`、`tool_calls`、`tool_results`、`history`、`usage`、`session_name`），由算子统一归一化为干净的 v1.0 `DisplayEnvelope`（所有多轮思考与工具调用按轮次归档到 `message.steps`，无顶层冗余字段）。后续如需定制聊天界面，只需在包内添加 `ui/chat.html` 或 `ui/chat.js`，流程图本身一行不用改。
+
+### 11.6 本地运行与延伸参考
 
 ```bash
-# 1. 安装依赖
-pip install websockets
-
-# 2. 启动 NapCat（确保正向 WebSocket 端口 3001 开启）
-
-# 3. 启动 Agent 服务
-agenarc serve examples/qq_bot_agent.agrc
-
-# 4. 停止服务：Ctrl+C
+# 运行 / 交互调试 / 打开 Web Studio
+agenarc examples/pi.agrc -i "帮我检查当前目录结构"
+agenarc examples/pi.agrc --tui
+agenarc examples/pi.agrc --gui
 ```
 
-**特性**：
-- 使用 `agenarc serve` 启动后台服务
-- Trigger 作为入口点，接收标准化事件（包含 message_type 区分私聊/群聊）
-- qq_reply 插件通过 NapCat WebSocket 发送 QQ 消息（使用共享连接避免短连接问题）
-- 每个用户有独立的对话历史（通过 history 配置共享）
-- 支持私聊和群聊，可通过配置过滤
-- 断线自动重连
+- 如需参考**常驻事件服务 + 外部消息回复**（`agenarc <agent.agrc> --serve`），可直接查看 `examples/qq_bot_agent.agrc/`。
+- 如需参考**包内嵌事件插件 + 本地文件批处理脚本**，可直接查看 `examples/euchea.agrc/`。
 
 ---
-
-
-
-
-
-
 
 ## 附录：常见问题
 
 ### Q: 如何创建新的节点类型？
-A: 目前节点类型是预定义的，不能自定义添加新的内置类型。但可以通过 Script_Node 实现自定义逻辑。
+
+继承 `IOperator` 并注册到 `OperatorRegistry`（或以插件形式放入 `plugins/`）。可在子类中按需覆写 `get_ui_metadata()`、`get_config_schema()`、`get_port_subfields()`，后端 `GET /api/operators` 会自动导出完整 Schema 给 Web Studio，无需修改任何前端代码。
 
 ### Q: 如何处理错误？
 A: 在节点中添加 errorHandling 配置：

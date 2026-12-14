@@ -188,13 +188,21 @@ class AgentRuntime:
         self,
         initial_inputs: dict[str, Any] | None = None,
         mode: str | ExecutionMode | None = None,
+        *,
+        session_id: str | None = None,
+        dry_run: bool = False,
     ) -> GraphResult:
         """Execute the loaded graph."""
         if self.engine is None:
             await self.initialize()
         assert self.engine is not None
         exec_mode = parse_execution_mode(mode) if mode is not None else self.mode
-        return await self.engine.execute(initial_inputs=initial_inputs, mode=exec_mode)
+        kwargs: dict[str, Any] = {"initial_inputs": initial_inputs, "mode": exec_mode}
+        if session_id is not None:
+            kwargs["session_id"] = session_id
+        if dry_run:
+            kwargs["dry_run"] = True
+        return await self.engine.execute(**kwargs)
 
     async def start_event_plugins(
         self,

@@ -299,8 +299,8 @@ class TestModernLLMFeatures:
         assert len(captured_kwargs["tools"]) == 1
         assert set(res.keys()) == {"message", "response"}
         assert "has_tool_calls" not in res["message"]
+        assert "has_tool_calls" not in res["response"]
         assert "reasoning" not in res["message"]
-        assert res["response"]["has_tool_calls"] is True
         assert "finish_reason" not in res
         assert "usage" not in res
         assert res["response"]["finish_reason"] == "tool_calls"
@@ -489,7 +489,7 @@ class TestModernLLMFeatures:
         assert res["message"]["content"] == "Calling tool."
         assert res["response"]["content"] == "Calling tool."
         assert res["response"]["reasoning"] == "step 1 step 2"
-        assert res["response"]["has_tool_calls"] is True
+        assert "has_tool_calls" not in res["response"]
         assert res["response"]["finish_reason"] == "tool_calls"
         assert res["response"]["tool_calls"] == [
             {"id": "call_1", "type": "function", "function": {"name": "calc", "arguments": '{"a": 5}'}}
@@ -576,7 +576,8 @@ class TestModernLLMFeatures:
         assert res["response"]["reasoning"] == "Thinking deeply"
         assert res["message"]["content"] == "Let me check."
         assert res["response"]["content"] == "Let me check."
-        assert res["response"]["has_tool_calls"] is True
+        assert res["response"]["finish_reason"] == "tool_calls"
+        assert "has_tool_calls" not in res["response"]
         assert res["message"]["tool_calls"][0]["id"] == "toolu_1"
         assert res["message"]["_anthropic_blocks"][0]["signature"] == "sig_abc"
 
@@ -666,3 +667,226 @@ class TestModernLLMFeatures:
         assert res["message"]["content"] == "ok"
         assert res["response"]["content"] == "ok"
         assert captured_tools[0][0]["function"]["name"] == "dyn_fn"
+
+    @pytest.mark.asyncio
+    async def test_response_format_json_schema_and_shorthand_forwarded(self, monkeypatch):
+        """response_format supports dict, JSON string, raw schema dict, and 'json_object' shorthand."""
+        import json
+        from unittest.mock import AsyncMock, MagicMock
+
+        from agenarc.config import Config
+        from agenarc.operators.schema_export import export_operator_catalog
+
+        catalog = export_operator_catalog()
+        assert "response_format" in catalog["operators"]["LLM_Task"]["configSchema"]
+
+        cfg = Config(
+            config_dict={
+                "providers": {"openai": {"api_key": "k", "base_url": "http://mock/v1", "default_model": "gpt-4o"}}
+            },
+            env_overrides=False,
+        )
+        monkeypatch.setattr("agenarc.operators.llm._get_llm_config", lambda: cfg)
+
+        captured_formats = []
+        fake_oai = MagicMock()
+
+        async def oai_create(**kwargs):
+            captured_formats.append(kwargs.get("response_format"))
+            msg = MagicMock(content='{"ok": true}', reasoning_content=None, tool_calls=None)
+            return MagicMock(choices=[MagicMock(message=msg, finish_reason="stop")], usage=None)
+
+        fake_oai.chat.completions.create = oai_create
+        fake_oai.close = AsyncMock()
+
+        op = LLM_Task_Operator()
+        monkeypatch.setattr(op, "_get_client", lambda **kw: fake_oai)
+
+        schema_cfg = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "test_schema",
+                "strict": True,
+                "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+            },
+        }
+
+        for raw_rf in (schema_cfg, json.dumps(schema_cfg), "json_object"):
+            ctx = create_context()
+            ctx.set("_node_config", {"provider": "openai", "stream": False, "response_format": raw_rf})
+            res = await op.execute({"messages": [{"role": "user", "content": "hi"}]}, ctx)
+            assert res["response"]["content"] == '{"ok": true}'
+
+        assert captured_formats[0] == schema_cfg
+        assert captured_formats[1] == schema_cfg
+        assert captured_formats[2] == {"type": "json_object"}
+
+    @pytest.mark.asyncio
+    async def test_deepseek_thinking_backfills_missing_reasoning_content_in_active_turn(self, monkeypatch):
+        """In DeepSeek thinking mode, assistant messages after the last user must carry reasoning_content."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from agenarc.config import Config
+
+        cfg = Config(
+            config_dict={
+                "providers": {
+                    "deepseek": {
+                        "api_key": "k",
+                        "base_url": "https://api.deepseek.com",
+                        "default_model": "deepseek-chat",
+                    }
+                }
+            },
+            env_overrides=False,
+        )
+        monkeypatch.setattr("agenarc.operators.llm._get_llm_config", lambda: cfg)
+
+        sent_payloads: list[list[dict]] = []
+        fake_oai = MagicMock()
+
+        async def oai_create(**kwargs):
+            sent_payloads.append(kwargs["messages"])
+            msg = MagicMock(content="done", reasoning_content="ok", tool_calls=None)
+            return MagicMock(choices=[MagicMock(message=msg, finish_reason="stop")], usage=None)
+
+        fake_oai.chat.completions.create = oai_create
+        fake_oai.close = AsyncMock()
+
+        op = LLM_Task_Operator()
+        monkeypatch.setattr(op, "_get_client", lambda **kw: fake_oai)
+
+        messages = [
+            {"role": "user", "content": "old turn"},
+            {"role": "assistant", "content": "old reply"},  # before last user -> untouched
+            {"role": "user", "content": "current turn"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "ls", "arguments": "{}"}}],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "kept thought",
+                "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "data"},
+        ]
+
+        ctx = create_context()
+        ctx.set("_node_config", {"provider": "deepseek", "stream": False, "thinking": "on"})
+        await op.execute({"messages": messages}, ctx)
+
+        sent = sent_payloads[0]
+        assert "reasoning_content" not in sent[1]
+        assert sent[3]["reasoning_content"] == ""
+        assert sent[5]["reasoning_content"] == "kept thought"
+
+        # When thinking is off, do not inject reasoning_content
+        ctx_off = create_context()
+        ctx_off.set("_node_config", {"provider": "deepseek", "stream": False, "thinking": "off"})
+        await op.execute({"messages": messages}, ctx_off)
+        assert "reasoning_content" not in sent_payloads[1][3]
+
+    @pytest.mark.asyncio
+    async def test_opencode_go_injects_session_and_client_headers(self, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from agenarc.config import Config
+
+        cfg = Config(
+            config_dict={
+                "providers": {
+                    "opencode-go": {
+                        "api_key": "oc_sk_test",
+                        "base_url": "https://opencode.ai/zen/go/v1",
+                        "default_model": "deepseek-v4.1-flash",
+                    }
+                }
+            },
+            env_overrides=False,
+        )
+        monkeypatch.setattr("agenarc.operators.llm._get_llm_config", lambda: cfg)
+
+        captured_headers: dict = {}
+        fake_oai = MagicMock()
+
+        async def oai_create(**kwargs):
+            captured_headers.update(kwargs.get("extra_headers") or {})
+            msg = MagicMock(content="ok", reasoning_content="", tool_calls=None)
+            return MagicMock(choices=[MagicMock(message=msg, finish_reason="stop")], usage=None)
+
+        fake_oai.chat.completions.create = oai_create
+        fake_oai.close = AsyncMock()
+
+        op = LLM_Task_Operator()
+        monkeypatch.setattr(op, "_get_client", lambda **kw: fake_oai)
+
+        ctx = create_context()
+        ctx._state.begin_run(session_id="sess_oc_42")
+        ctx.set("_node_config", {"provider": "opencode-go", "stream": False})
+        res = await op.execute({"messages": [{"role": "user", "content": "hi"}]}, ctx)
+
+        assert res["message"]["content"] == "ok"
+        assert captured_headers["x-opencode-client"] == "agenarc"
+        assert captured_headers["x-opencode-session"] == "sess_oc_42"
+
+    def test_fetch_provider_models_remote_and_fallback(self, monkeypatch):
+        import io
+        import json
+        import urllib.error
+
+        from agenarc.config import Config
+        from agenarc.operators.llm import fetch_provider_models
+
+        cfg = Config(
+            config_dict={
+                "providers": {
+                    "opencode-go": {
+                        "api_key": "oc_sk_test",
+                        "base_url": "https://opencode.ai/zen/go/v1",
+                        "default_model": "deepseek-v4.1-flash",
+                    }
+                }
+            },
+            env_overrides=False,
+        )
+
+        seen_reqs = []
+
+        class FakeHTTPResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=10.0):
+            seen_reqs.append(req)
+            payload = {
+                "object": "list",
+                "data": [
+                    {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "type": "chat"},
+                    {"id": "gpt-6-luna", "name": "GPT-6 Luna", "type": "chat"},
+                ],
+            }
+            return FakeHTTPResp(json.dumps(payload).encode("utf-8"))
+
+        monkeypatch.setattr("agenarc.operators.llm.urllib.request.urlopen", fake_urlopen)
+        res = fetch_provider_models("opencode-go", config=cfg)
+        assert res["source"] == "remote"
+        assert res["models"] == ["deepseek-v4.1-flash", "gpt-6-luna"]
+        assert seen_reqs[0].full_url == "https://opencode.ai/zen/go/v1/models"
+        assert seen_reqs[0].get_header("Authorization") == "Bearer oc_sk_test"
+        assert seen_reqs[0].get_header("X-opencode-client") == "agenarc"
+
+        def fail_urlopen(req, timeout=10.0):
+            raise urllib.error.URLError("offline")
+
+        monkeypatch.setattr("agenarc.operators.llm.urllib.request.urlopen", fail_urlopen)
+        fb = fetch_provider_models("opencode-go", config=cfg)
+        assert fb["source"] == "fallback"
+        assert fb["defaultModel"] == "deepseek-v4.1-flash"
+        assert "deepseek-v4.1-flash" in fb["models"]

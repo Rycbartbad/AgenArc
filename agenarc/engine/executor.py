@@ -125,7 +125,9 @@ class ExecutionEngine:
 
         # Manifest permissions (for Trust-based Autonomy) & immutable paths
         self._permissions: Permissions = Permissions()
-        self._immutable_nodes: list[str] = []
+        self._immutable_paths: list[str] = []
+        self._hot_reload: bool = False
+        self._large_object_keys: list[str] = []
 
         # Bundle path for VFS resolution
         self._bundle_path: Any | None = None
@@ -151,8 +153,10 @@ class ExecutionEngine:
         self._current_exec_id: str = ""
         self._current_exec_mode: ExecutionMode = ExecutionMode.ASYNC
 
-        # Router iteration tracking for cycle detection
+        # Router iteration tracking for loop control
         self._router_iterations: dict[str, int] = {}
+        # Per-node last execution write_seq watermark (for loop port freshness)
+        self._node_last_exec_seq: dict[str, int] = {}
 
         # Lifecycle hooks (used by VisualizationServer / SDK observers)
         self._hooks: list[ExecutionHook] = []
@@ -169,45 +173,22 @@ class ExecutionEngine:
 
     def load_manifest(self, manifest_path: Any) -> None:
         """
-        Load manifest.json from .agrc bundle.
+        Load and validate manifest.json from .agrc bundle using the unified v1.0 parser.
 
         Args:
             manifest_path: Path to manifest.json or .agrc bundle directory
         """
-        import json
-        from pathlib import Path
-
-        manifest_path = Path(manifest_path)
-
-        # If it's a directory, look for manifest.json inside
-        manifest_file = manifest_path / "manifest.json" if manifest_path.is_dir() else manifest_path
-
-        if not manifest_file.exists():
-            return  # Use defaults
+        from agenarc.protocol.manifest import load_manifest as _load_manifest
 
         try:
-            with open(manifest_file, encoding="utf-8") as f:
-                data = json.load(f)
-
-            permissions_data = data.get("permissions", {})
-            # Support both rwx directory dicts ({"prompts": "r--", ...}) and legacy boolean keys
-            rwx_perms = {k: v for k, v in permissions_data.items() if isinstance(v, str) and len(v) == 3}
-            self._permissions = Permissions(
-                allow_script_read=permissions_data.get("allow_script_read", True),
-                allow_script_write=permissions_data.get("allow_script_write", False),
-                allow_prompt_read=permissions_data.get("allow_prompt_read", True),
-                allow_prompt_write=permissions_data.get("allow_prompt_write", False),
-                allow_flow_modification=permissions_data.get("allow_flow_modification", False),
-                allow_manifest_modification=permissions_data.get("allow_manifest_modification", False),
-                allowed_modules=permissions_data.get("allowed_modules", []),
-                autonomy_level=AutonomyLevel(permissions_data.get("autonomy_level", "level_1")),
-                gas_budget=permissions_data.get("gas_budget", 1000),
-                max_memory_mb=permissions_data.get("max_memory_mb", 128),
-                vfs_permissions=rwx_perms if rwx_perms else None,
-            )
-            raw_immutable = data.get("immutable_nodes", [])
-            if isinstance(raw_immutable, list):
-                self._immutable_nodes = [str(item) for item in raw_immutable]
+            manifest = _load_manifest(manifest_path)
+            self._manifest = manifest
+            self._permissions = manifest.permissions
+            self._immutable_paths = list(manifest.immutable_paths)
+            self._hot_reload = manifest.hot_reload
+            self._large_object_keys = list(manifest.large_object_keys)
+            if self._large_object_keys and self._state is not None:
+                self._state._large_object_keys.update(self._large_object_keys)
         except Exception as e:
             logger.warning("Failed to load manifest, using defaults: %s", e)
 
@@ -254,8 +235,14 @@ class ExecutionEngine:
             # No edges at all - all nodes are source nodes
             return list(self._graph.nodes)
 
-        # Only data edges (with sourcePort) count
-        target_nodes = {edge.target for edge in self._graph.edges if edge.sourcePort}
+        # Ignore control-flow-only session back-edges pointing to Trigger nodes;
+        # all other control-flow edges are real dependencies.
+        trigger_ids = {
+            node.id
+            for node in self._graph.nodes
+            if str(getattr(getattr(node, "type", None), "value", getattr(node, "type", ""))) == "Trigger"
+        }
+        target_nodes = {edge.target for edge in self._graph.edges if edge.sourcePort or edge.target not in trigger_ids}
         source_nodes = [node for node in self._graph.nodes if node.id not in target_nodes]
         return source_nodes
 
@@ -293,6 +280,12 @@ class ExecutionEngine:
         loader = ProtocolLoader(validate=validate)
         self._graph = loader.load(source)
         self._traversal = GraphTraversal(self._graph)
+        if self._bundle_path is None and isinstance(source, (str, Path)):
+            src_path = Path(source)
+            if src_path.is_dir():
+                self._bundle_path = src_path
+            elif src_path.is_file() and src_path.name == "flow.json":
+                self._bundle_path = src_path.parent
 
         # Build adjacency list for loop support
         self._adjacency = {node.id: [] for node in self._graph.nodes}
@@ -378,7 +371,13 @@ class ExecutionEngine:
         await self.close()
 
     async def execute(
-        self, initial_inputs: dict[str, Any] = None, mode: ExecutionMode = ExecutionMode.ASYNC
+        self,
+        initial_inputs: dict[str, Any] = None,
+        mode: ExecutionMode = ExecutionMode.ASYNC,
+        session_id: str | None = None,
+        shared_ctx: dict[str, Any] | None = None,
+        ctx_mount: tuple[str, ...] = (),
+        dry_run: bool = False,
     ) -> GraphResult:
         """
         Execute the loaded graph.
@@ -402,6 +401,7 @@ class ExecutionEngine:
         self._node_errors = {}
         self._has_error_skip = False
         self._router_iterations.clear()
+        self._node_last_exec_seq.clear()
 
         # Reuse existing state if already set (e.g., from REPL session)
         if self._state is None:
@@ -410,11 +410,34 @@ class ExecutionEngine:
                 from agenarc.engine.state import CheckpointManager
 
                 cp_manager = CheckpointManager(checkpoint_dir=self._checkpoint_dir)
-            self._state = StateManager(auto_checkpoint=self.enable_checkpoint, checkpoint_manager=cp_manager)
+            self._state = StateManager(
+                auto_checkpoint=self.enable_checkpoint,
+                checkpoint_manager=cp_manager,
+                ctx_root=shared_ctx,
+                ctx_mount=ctx_mount,
+            )
             # Use first source node as graph_id, or "graph" if no nodes
             source_nodes = self._find_source_nodes()
             graph_id = source_nodes[0].id if source_nodes else "graph"
             self._state.initialize(self._execution_id, graph_id)
+        elif shared_ctx is not None:
+            self._state.attach_ctx(shared_ctx, ctx_mount)
+
+        # Resolve session_id (explicit > initial_inputs['session_id'] > event meta > 'default')
+        resolved_session_id = session_id
+        if not resolved_session_id and isinstance(initial_inputs, dict):
+            if initial_inputs.get("session_id"):
+                resolved_session_id = str(initial_inputs["session_id"])
+            elif isinstance(initial_inputs.get("meta"), dict):
+                meta = initial_inputs["meta"]
+                if meta.get("session_id"):
+                    resolved_session_id = str(meta["session_id"])
+                elif meta.get("group_id"):
+                    resolved_session_id = f"group:{meta['group_id']}"
+                elif meta.get("user_id"):
+                    resolved_session_id = f"user:{meta['user_id']}"
+        self._state.begin_run(session_id=resolved_session_id or self._state.session_id)
+        self._state.set_global("_dry_run", bool(dry_run))
 
         # Seed initial inputs
         if initial_inputs:
@@ -430,8 +453,17 @@ class ExecutionEngine:
         self._state.set_global("_manifest_autonomy_level", autonomy_value)
         self._state.set_global("_gas_budget", self._permissions.gas_budget)
         self._state.set_global("_max_memory_mb", self._permissions.max_memory_mb)
-        if self._immutable_nodes:
-            self._state.set_global("_immutable_nodes", list(self._immutable_nodes))
+        manifest_obj = getattr(self, "_manifest", None)
+        agent_id = (
+            (manifest_obj.name if manifest_obj and manifest_obj.name else None)
+            or (Path(self._bundle_path).stem if self._bundle_path else None)
+            or "default"
+        )
+        self._state.set_global("_agent_id", agent_id)
+        if self._immutable_paths:
+            self._state.set_global("_immutable_paths", list(self._immutable_paths))
+        if self._large_object_keys:
+            self._state._large_object_keys.update(self._large_object_keys)
 
         # Set bundle path and rwx VFS permissions
         if self._bundle_path:
@@ -462,12 +494,12 @@ class ExecutionEngine:
             else:
                 await self._execute_sync(entry_nodes)
 
-            # Commit transactional Memory_I/O if any
+            # Commit transactional Storage if any
             if self._state.in_transaction:
                 self._state.commit_transaction()
 
         except Exception as e:
-            # Rollback transactional Memory_I/O on failure
+            # Rollback transactional Storage on failure
             if self._state.in_transaction:
                 self._state.rollback_transaction()
 
@@ -622,6 +654,8 @@ class ExecutionEngine:
                 # Trigger armed back-edge jumps once the loop tail node completes
                 if node.id in armed_jumps:
                     jumps = armed_jumps.pop(node.id)
+                    if jumps and self._state is not None:
+                        self._state.increment_iteration()
                     for loop_head, router_id in jumps:
                         head_region = self._collect_loop_region_nodes(loop_head, router_id, ignored_edges=back_edges)
                         for ln in head_region:
@@ -629,6 +663,7 @@ class ExecutionEngine:
                             skipped.discard(ln)
                             pending.add(ln)
                             self._node_statuses[ln] = NodeStatus.PENDING
+                        self._requeue_dependent_displays(head_region, executed, skipped, pending)
 
     async def _handle_router_post_execute(
         self,
@@ -668,17 +703,26 @@ class ExecutionEngine:
         if router_children:
             await self._trace.add_children(self._current_exec_id, node.id, router_children)
 
-        # Track iteration count per router to prevent infinite loops
+        # Track iteration count per router (0 or unset = unlimited; positive value = explicit cap)
         node_config = node.config.data if node.config and node.config.data else node.metadata.get("config", {})
-        max_iter = int(node_config.get("max_iterations", 100))
+        raw_max_iter = node_config.get("max_iterations")
+        max_iter = int(raw_max_iter) if raw_max_iter is not None and raw_max_iter != "" else 0
         router_key = f"router_{node.id}"
         self._router_iterations[router_key] = self._router_iterations.get(router_key, 0) + 1
-        if self._router_iterations[router_key] > max_iter:
-            raise RuntimeError(
-                f"Router '{node.id}' exceeded {max_iter} iterations. "
-                "Possible infinite loop in graph. "
-                "Increase max_iterations in node config if this is intentional."
-            )
+        loop_exhausted = False
+        if max_iter > 0 and self._router_iterations[router_key] > max_iter:
+            on_max = str(node_config.get("on_max_iterations", "fallback")).lower()
+            if on_max == "error":
+                raise RuntimeError(
+                    f"Router '{node.id}' exceeded {max_iter} iterations. "
+                    "Set max_iterations to 0 for unlimited loops or on_max_iterations='fallback' for graceful exit."
+                )
+            loop_exhausted = True
+            if self._state is not None:
+                self._state.set_run_flag("_loop_exhausted", True)
+                self._state.set_run_flag(f"_loop_exhausted_{node.id}", True)
+            default_branch = str(node_config.get("default") or "").strip()
+            selected = [default_branch] if default_branch else []
 
         outgoing = self._graph.get_outgoing_edges(node.id)
         selected_set = set(selected)
@@ -691,9 +735,28 @@ class ExecutionEngine:
                 unselected_targets.append(edge.target)
 
         # Prune unselected branches (unless also reachable from selected targets or active nodes)
+        unselected_downstream: set[str] = set()
         if unselected_targets:
             unselected_downstream = self._collect_reachable(set(unselected_targets), ignored_edges=back_edge_set)
-            active_roots = set(selected_targets) | ({nid for nid in pending if nid != node.id} - unselected_downstream)
+            unselected_set = set(unselected_targets)
+            # Protect convergent downstream nodes (not directly gated by this router's unselected branch)
+            # that already have a live executed non-router predecessor via an explicit control edge,
+            # or are Display sink nodes with any already-executed non-router predecessor.
+            executed_protected: set[str] = set()
+            for cand in unselected_downstream - unselected_set:
+                cand_node = self._graph.get_node(cand)
+                is_display = bool(cand_node and cand_node.type.value == "Display")
+                for inc in self._graph.get_incoming_edges(cand):
+                    if inc.source in executed and inc.source != node.id and (inc.source, cand) not in back_edge_set:
+                        is_explicit_ctrl = not inc.sourcePort and not inc.targetPort
+                        if is_explicit_ctrl or is_display:
+                            executed_protected.add(cand)
+                            break
+            active_roots = (
+                set(selected_targets)
+                | ({nid for nid in pending if nid != node.id} - unselected_downstream)
+                | executed_protected
+            )
             active_reachable = self._collect_reachable(active_roots, ignored_edges=back_edge_set)
             for utarget in unselected_targets:
                 if utarget in active_reachable:
@@ -705,13 +768,24 @@ class ExecutionEngine:
                         self._node_statuses[prune_id] = NodeStatus.SKIPPED
                         await dispatch_hook(self._hooks, "on_node_skip", prune_id, self._execution_id)
 
-        # Handle loop re-entry and forward-branch loops
+        # Handle loop re-entry and forward-branch loops (skip loop re-entry when gracefully exhausted)
         reentered_self = False
         for target in selected_targets:
             forward_from_target = self._collect_reachable({target}, ignored_edges=back_edge_set)
             is_direct_back_loop = node.id in forward_from_target
 
+            if loop_exhausted:
+                if target in skipped:
+                    for reactivate_id in self._collect_reachable({target}, ignored_edges=back_edge_set):
+                        if reactivate_id in skipped:
+                            skipped.discard(reactivate_id)
+                            pending.add(reactivate_id)
+                            self._node_statuses[reactivate_id] = NodeStatus.PENDING
+                continue
+
             if is_direct_back_loop and target in executed:
+                if self._state is not None:
+                    self._state.increment_iteration()
                 loop_nodes = self._collect_loop_region_nodes(target, node.id)
                 for ln in loop_nodes:
                     executed.discard(ln)
@@ -720,12 +794,15 @@ class ExecutionEngine:
                     self._node_statuses[ln] = NodeStatus.PENDING
                     if ln == node.id:
                         reentered_self = True
+                self._requeue_dependent_displays(loop_nodes, executed, skipped, pending)
                 continue
 
-            # Check if target leads to a loop back-edge (u, h) where h reaches this router
+            # Check if target leads to a loop back-edge (u, h) where h reaches this router.
+            # Exclude back-edge tails also reachable from unselected branches (i.e. diamond
+            # routers nested inside an outer loop that do not gate whether the back-edge runs).
             matched_back_jumps: list[tuple[str, str]] = []
             for u, h in jump_back_edge_set:
-                if u in forward_from_target:
+                if u in forward_from_target and u not in unselected_downstream:
                     forward_from_h = self._collect_reachable({h}, ignored_edges=back_edge_set)
                     if node.id in forward_from_h:
                         matched_back_jumps.append((u, h))
@@ -739,6 +816,7 @@ class ExecutionEngine:
                             skipped.discard(ln)
                             pending.add(ln)
                             self._node_statuses[ln] = NodeStatus.PENDING
+                        self._requeue_dependent_displays(seg, executed, skipped, pending)
                 if armed_jumps is not None:
                     for u, h in matched_back_jumps:
                         entries = armed_jumps.setdefault(u, [])
@@ -762,6 +840,30 @@ class ExecutionEngine:
                         self._node_statuses[reactivate_id] = NodeStatus.PENDING
 
         return reentered_self
+
+    def _requeue_dependent_displays(
+        self,
+        requeued: set[str] | list[str],
+        executed: set[str],
+        skipped: set[str],
+        pending: set[str],
+    ) -> None:
+        """Re-queue Display sink nodes whose upstream predecessors were re-entered by a loop."""
+        if self._graph is None or not requeued:
+            return
+        requeued_set = set(requeued)
+        for cand in self._graph.nodes:
+            if cand.type.value != "Display":
+                continue
+            if cand.id in pending:
+                continue
+            if cand.id not in executed and cand.id not in skipped:
+                continue
+            if any(inc.source in requeued_set for inc in self._graph.get_incoming_edges(cand.id)):
+                executed.discard(cand.id)
+                skipped.discard(cand.id)
+                pending.add(cand.id)
+                self._node_statuses[cand.id] = NodeStatus.PENDING
 
     def _collect_reachable(self, roots: set[str], ignored_edges: set[tuple[str, str]] | None = None) -> set[str]:
         """Collect all node IDs reachable from the given root node IDs."""
@@ -956,8 +1058,28 @@ class ExecutionEngine:
         _state = self._state
 
         def context_getter(key: str) -> Any:
-            if key.startswith("_"):
+            if not key or key.startswith("_"):
                 return None
+            # Support reading upstream node outputs:
+            #   {{nodes.<node_id>.<port>[.<subfield>...]}}
+            #   {{nodeOutputs.<node_id>.<port>[.<subfield>...]}}
+            #   {{ctx.nodeOutputs.<node_id>.<port>[.<subfield>...]}}
+            for prefix in ("ctx.nodeOutputs.", "nodeOutputs.", "nodes."):
+                if key.startswith(prefix):
+                    rest = key[len(prefix) :]
+                    parts = rest.split(".", 1)
+                    node_id = parts[0]
+                    if not node_id or node_id.startswith("_"):
+                        return None
+                    if len(parts) == 1:
+                        return _state.get_node_outputs(node_id)
+                    return _state.get_output(node_id, parts[1])
+            # Support reading session ctx: {{ctx.<path>}}
+            if key.startswith("ctx."):
+                ctx_path = key[4:]
+                if not ctx_path or ctx_path.startswith("_"):
+                    return None
+                return _state.get_ctx(ctx_path)
             return _state.get_global(key)
 
         # Create bundle path getter for VFS resolution
@@ -968,17 +1090,40 @@ class ExecutionEngine:
         def permissions_getter() -> Any:
             return _state.get_global("_vfs_permissions")
 
-        # Resolve inputs (templates resolved at execution time for freshness)
-        inputs = self._resolve_inputs(node)
+        # Resolve inputs & per-port write_seq watermarks (templates resolved at execution time for freshness)
+        inputs, input_seqs = self._resolve_inputs_with_seqs(node)
         inputs = resolve_vfs_and_template(
             inputs, context_getter, bundle_path_getter, permissions_getter(), allow_missing=True
         )
 
-        # Resolve node config from node.config.data (or legacy metadata.config)
-        raw_config = node.config.data if node.config and node.config.data else node.metadata.get("config", {})
-        node_config = resolve_vfs_and_template(
-            raw_config, context_getter, bundle_path_getter, permissions_getter(), allow_missing=True
-        )
+        # Resolve node config from node.config.data.
+        # Static author-defined flow.json config may reference any bundle asset via agrc://
+        # (still sandboxed to bundle_path by VFS path traversal checks); runtime inputs and
+        # Asset_Reader/Asset_Writer continue to enforce manifest _vfs_permissions strictly.
+        raw_config = node.config.data if node.config and node.config.data else {}
+        _content_asset_keys = {
+            "script",
+            "system_prompt",
+            "prompt",
+            "template",
+            "tools",
+            "tool_schema",
+            "tool_schemas",
+            "response_format",
+        }
+        _raw_code_keys = {"script"}
+        node_config = {
+            k: resolve_vfs_and_template(
+                v,
+                context_getter,
+                bundle_path_getter,
+                None,
+                allow_missing=True,
+                allow_relative_file=(k in _content_asset_keys),
+                resolve_templates=(k not in _raw_code_keys),
+            )
+            for k, v in raw_config.items()
+        }
         # Strip secret keys without stripping legitimate keys like "key" or "_context_key"
         _exact_secrets = {
             "api_key",
@@ -1007,6 +1152,8 @@ class ExecutionEngine:
             await dispatch_hook(self._hooks, "on_reasoning_chunk", node.id, self._execution_id, chunk)
 
         node_meta: dict[str, Any] = {
+            "_input_seqs": input_seqs,
+            "_last_exec_seq": self._node_last_exec_seq.get(node.id, 0),
             "_plugin_manager": self.plugin_manager,
             "_operator_registry": self._builtin_operators,
             "_trace_collector": self._trace,
@@ -1056,19 +1203,35 @@ class ExecutionEngine:
             # Execute operator
             outputs = await self._safe_execute(operator, inputs, context)
 
-            # Store outputs
+            # Store outputs & record execution watermark for loop freshness tracking
             self._state.store_output(node.id, outputs)
+            self._node_last_exec_seq[node.id] = self._state.current_write_seq
 
             # Check for in-place mutations in strict mode
             context.post_node_execute(node.id)
 
-            # Update status
-            self._node_statuses[node.id] = NodeStatus.COMPLETED
+            # Detect soft operator errors (LLM_Task raise_on_error=False, Script_Node success=False, etc.)
+            err_val = None
+            if isinstance(outputs, dict):
+                err_val = outputs.get("error") or outputs.get("_error")
+            has_soft_error = bool(err_val) and not (isinstance(outputs, dict) and outputs.get("success") is True)
 
-            # Trace node execution end (success)
-            tokens = _extract_tokens(outputs)
-            await self._trace.end_node(self._current_exec_id, node.id, outputs=outputs, tokens=tokens)
-            await dispatch_hook(self._hooks, "on_node_complete", node.id, self._execution_id, outputs)
+            if has_soft_error:
+                err_msg = err_val.get("message") or str(err_val) if isinstance(err_val, dict) else str(err_val)
+                self._node_statuses[node.id] = NodeStatus.FAILED
+                self._node_errors[node.id] = RuntimeError(err_msg)
+                err_code = err_val.get("code") if isinstance(err_val, dict) else None
+                self._record_run_error(node, err_msg, code=str(err_code) if err_code else None)
+                await self._trace.end_node(self._current_exec_id, node.id, outputs=outputs, error=err_msg)
+                await dispatch_hook(self._hooks, "on_node_error", node.id, self._execution_id, err_msg)
+            else:
+                # Update status
+                self._node_statuses[node.id] = NodeStatus.COMPLETED
+
+                # Trace node execution end (success)
+                tokens = _extract_tokens(outputs)
+                await self._trace.end_node(self._current_exec_id, node.id, outputs=outputs, tokens=tokens)
+                await dispatch_hook(self._hooks, "on_node_complete", node.id, self._execution_id, outputs)
             await dispatch_hook(
                 self._hooks,
                 "on_context_update",
@@ -1106,6 +1269,23 @@ class ExecutionEngine:
         except TimeoutError as e:
             raise TimeoutError(f"Operator execution timed out after {timeout}s") from e
 
+    def _record_run_error(self, node: Node, message: str, code: str | None = None) -> None:
+        """Append structured error entry to run-scoped `_run_errors` bus for Display nodes."""
+        if not self._state:
+            return
+        errs = list(self._state.get_run_flag("_run_errors", []) or [])
+        entry = {
+            "node_id": node.id,
+            "node_type": str(node.type),
+            "label": node.label or node.id,
+            "message": str(message),
+        }
+        if code:
+            entry["code"] = code
+        if not any(e.get("node_id") == entry["node_id"] and e.get("message") == entry["message"] for e in errs):
+            errs.append(entry)
+            self._state.set_run_flag("_run_errors", errs)
+
     async def _handle_node_error(self, node: Node, error: Exception, context: ExecutionContext) -> None:
         """
         Handle node execution error.
@@ -1117,6 +1297,7 @@ class ExecutionEngine:
         """
         self._node_errors[node.id] = error
         self._node_statuses[node.id] = NodeStatus.FAILED
+        self._record_run_error(node, str(error), code=type(error).__name__)
 
         error_handling = node.errorHandling
 
@@ -1182,24 +1363,23 @@ class ExecutionEngine:
                 await self._execute_node(fallback)
 
     def _resolve_inputs(self, node: Node) -> dict[str, Any]:
+        """Resolve node inputs from upstream outputs and context."""
+        inputs, _ = self._resolve_inputs_with_seqs(node)
+        return inputs
+
+    def _resolve_inputs_with_seqs(self, node: Node) -> tuple[dict[str, Any], dict[str, int]]:
         """
-        Resolve node inputs from upstream outputs and context.
+        Resolve node inputs along with per-port write_seq watermarks.
 
-        Reads from context using the key format: nodes.{source_node_id}.{sourcePort}
-
-        Args:
-            node: Node to resolve inputs for
-
-        Returns:
-            Dictionary of input values
+        When multiple edges converge on the same targetPort (e.g. initial entry + loop back-edge),
+        the edge whose upstream output was written most recently wins.
         """
         if self._graph is None:
-            return {}
+            return {}, {}
 
         inputs: dict[str, Any] = {}
         input_seqs: dict[str, int] = {}
 
-        # Find edges pointing to this node
         incoming = self._graph.get_incoming_edges(node.id)
 
         for edge in incoming:
@@ -1220,8 +1400,6 @@ class ExecutionEngine:
 
             target_key = edge.targetPort or edge.sourcePort
             prev_seq = input_seqs.get(target_key, -1)
-            # When multiple edges (e.g. initial pass + loop back-edge) converge on the same targetPort,
-            # prefer the edge whose source output was written most recently.
             if write_seq > prev_seq or (write_seq == prev_seq and value is not None):
                 inputs[target_key] = value
                 input_seqs[target_key] = write_seq
@@ -1231,7 +1409,7 @@ class ExecutionEngine:
             if port.name not in inputs and port.default is not None:
                 inputs[port.name] = port.default
 
-        return inputs
+        return inputs, input_seqs
 
     def _build_node_results(self) -> dict[str, ExecutionResult]:
         """Build node results dictionary."""

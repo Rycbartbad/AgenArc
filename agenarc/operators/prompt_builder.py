@@ -31,7 +31,7 @@ class Prompt_Builder_Operator(IOperator):
 
     Config:
         history: Custom history key name (default: node ID)
-        max_history: Maximum number of messages to keep (default: 100)
+        max_history: Maximum number of messages to keep (default: 0, unlimited)
         tool_call_id: Fallback tool_call_id when tool_results is a raw scalar/dict
         tool_name: Fallback tool name when tool_results is a raw scalar/dict
     """
@@ -112,7 +112,7 @@ class Prompt_Builder_Operator(IOperator):
             (pending_calls[0].get("function") or {}).get("name", "") if pending_calls else ""
         )
 
-        # Unwrap Tool_Executor full output dict if passed directly
+        # Unwrap dict with `tool_messages` list if passed directly
         if (
             isinstance(raw_results, dict)
             and "tool_messages" in raw_results
@@ -167,17 +167,39 @@ class Prompt_Builder_Operator(IOperator):
         assistant_input = inputs.get("assistant")
         tool_results = inputs.get("tool_results")
 
+        # Freshness-aware port filtering on loop re-entry (enables single-Prompt_Builder ReAct graphs):
+        # When this node has already executed in the current run, ignore stale upstream ports whose
+        # write_seq is older than or equal to this node's previous execution watermark.
+        last_exec_seq = int(context.get("_last_exec_seq") or 0)
+        input_seqs = context.get("_input_seqs")
+        if last_exec_seq > 0 and isinstance(input_seqs, dict):
+            if "user" in input_seqs and input_seqs["user"] <= last_exec_seq:
+                user_msg = None
+            if "assistant" in input_seqs and input_seqs["assistant"] <= last_exec_seq:
+                assistant_input = None
+            if "tool_results" in input_seqs and input_seqs["tool_results"] <= last_exec_seq:
+                tool_results = None
+
         node_config = context.get("_node_config", {})
-        max_history = int(node_config.get("max_history", 100))
+        raw_max_history = node_config.get("max_history")
+        max_history = int(raw_max_history) if raw_max_history not in (None, "") else 0
         node_id = context.get("_node_id", "prompt_builder")
 
         if self._history_key is None:
             history_name = node_config.get("history", node_id)
             self._history_key = history_name
 
-        # Copy list before modifying so ExecutionContext strict mode never flags in-place mutation
-        messages: list[dict[str, Any]] = list(context.get(self._history_key, []))
+        stored = (
+            context.get_ctx(self._history_key, None)
+            if hasattr(context, "get_ctx")
+            else context.get(self._history_key, [])
+        )
+        messages: list[dict[str, Any]] = list(stored or [])
         last_role = messages[-1].get("role") if messages else None
+
+        if context.get("_dry_run"):
+            # Dry-run is strictly for inspecting/hydrating existing history; never append messages.
+            return {"messages": messages}
 
         if user_msg is not None:
             if last_role == "user":
@@ -202,5 +224,8 @@ class Prompt_Builder_Operator(IOperator):
             while messages and messages[0].get("role") == "tool":
                 messages.pop(0)
 
-        context.set(self._history_key, messages)
+        if hasattr(context, "set_ctx"):
+            context.set_ctx(self._history_key, messages)
+        else:
+            context.set(self._history_key, messages)
         return {"messages": messages}

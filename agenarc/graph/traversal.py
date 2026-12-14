@@ -205,9 +205,15 @@ class GraphTraversal:
         if not self.graph.edges:
             return list(self.graph.nodes)
 
-        # Only data edges (with sourcePort) count — control-flow edges (e.g. →trigger for session)
-        # without sourcePort should not block source node detection.
-        target_nodes = {edge.target for edge in self.graph.edges if edge.sourcePort}
+        # Only session back-edges pointing to a Trigger (control-flow-only -> Trigger)
+        # should not block source node detection. All other control-flow edges (e.g. llm -> context_22)
+        # are real execution dependencies and must prevent the target from being treated as a source node.
+        trigger_ids = {
+            node.id
+            for node in self.graph.nodes
+            if str(getattr(getattr(node, "type", None), "value", getattr(node, "type", ""))) == "Trigger"
+        }
+        target_nodes = {edge.target for edge in self.graph.edges if edge.sourcePort or edge.target not in trigger_ids}
         source_nodes = [node for node in self.graph.nodes if node.id not in target_nodes]
         return source_nodes
 

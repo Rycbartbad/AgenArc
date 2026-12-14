@@ -283,6 +283,8 @@ class StateManager:
         large_object_keys: list[str] = None,
         strict_mode: bool = False,
         checkpoint_manager: CheckpointManager | None = None,
+        ctx_root: dict[str, Any] | None = None,
+        ctx_mount: tuple[str, ...] = (),
     ):
         self._max_checkpoints = max_checkpoints
         self._auto_checkpoint = auto_checkpoint
@@ -302,8 +304,11 @@ class StateManager:
         self._transactional_pending: dict[str, Any] = {}
         self._transactional_enabled: bool = False
 
-        # Dedicated persistent KV storage (for Memory_I/O across nodes)
+        # Dedicated KV storage & persistent MemoryStore (for Storage)
         self._storage: dict[str, Any] = {}
+        from agenarc.engine.memory_store import MemoryStore
+
+        self._memory_store: MemoryStore = MemoryStore()
 
         # Checkpoints
         self._checkpoints: OrderedDict[str, Checkpoint] = OrderedDict()
@@ -320,6 +325,14 @@ class StateManager:
         self._graph_id: str = ""
         self._write_seq: int = 0
         self._port_write_seq: dict[tuple[str, str], int] = {}
+
+        # Flat user memory tree (`ctx`) with optional mount path for SubGraph auto-mounting
+        self._ctx: dict[str, Any] = ctx_root if ctx_root is not None else {}
+        self._ctx_mount: tuple[str, ...] = tuple(ctx_mount)
+        # Internal per-run engine metadata & control flags (not part of user ctx)
+        self._current_session_id: str = "default"
+        self._run_flags: dict[str, Any] = {}
+        self._iteration: int = 0
 
     # ========== Execution Metadata ==========
 
@@ -341,6 +354,81 @@ class StateManager:
     @property
     def graph_id(self) -> str:
         return self._graph_id
+
+    @property
+    def current_write_seq(self) -> int:
+        return self._write_seq
+
+    @property
+    def session_id(self) -> str:
+        return self._current_session_id
+
+    @property
+    def iteration(self) -> int:
+        return self._iteration
+
+    def increment_iteration(self) -> int:
+        self._iteration += 1
+        return self._iteration
+
+    def begin_run(self, session_id: str | None = None) -> None:
+        """Start a fresh execution run (resets internal run flags; flat ctx is untouched)."""
+        if session_id:
+            self._current_session_id = str(session_id)
+        self._run_flags = {}
+        self._iteration = 0
+
+    # ========== Flat User Context (`ctx`) & Mount Point ==========
+
+    @property
+    def ctx_root(self) -> dict[str, Any]:
+        return self._ctx
+
+    @property
+    def ctx_mount(self) -> tuple[str, ...]:
+        return self._ctx_mount
+
+    def attach_ctx(self, ctx_root: dict[str, Any], ctx_mount: tuple[str, ...] = ()) -> None:
+        """Bind this StateManager to a shared flat ctx tree at the given mount path."""
+        self._ctx = ctx_root
+        self._ctx_mount = tuple(ctx_mount)
+
+    def ctx_bucket(self) -> dict[str, Any]:
+        """Return the mounted dict view inside the flat ctx tree (creating mount nodes as needed)."""
+        cur = self._ctx
+        for segment in self._ctx_mount:
+            nxt = cur.get(segment)
+            if not isinstance(nxt, dict):
+                nxt = {}
+                cur[segment] = nxt
+            cur = nxt
+        return cur
+
+    def get_ctx(self, key: str, default: Any = None) -> Any:
+        bucket = self.ctx_bucket()
+        if key not in bucket:
+            return default
+        return bucket[key]
+
+    def set_ctx(self, key: str, value: Any) -> None:
+        bucket = self.ctx_bucket()
+        bucket[key] = _safe_deepcopy(value)
+
+    def delete_ctx(self, key: str) -> bool:
+        bucket = self.ctx_bucket()
+        if key in bucket:
+            del bucket[key]
+            return True
+        return False
+
+    def clear_ctx(self) -> None:
+        self.ctx_bucket().clear()
+
+    def get_run_flag(self, key: str, default: Any = None) -> Any:
+        return self._run_flags.get(key, default)
+
+    def set_run_flag(self, key: str, value: Any) -> None:
+        self._run_flags[key] = value
 
     # ========== Global Context ==========
 
@@ -380,7 +468,7 @@ class StateManager:
     # ========== Transactional Memory ==========
 
     def enable_transaction(self) -> None:
-        """Enable transactional mode for Memory_I/O operations."""
+        """Enable transactional mode for Storage operations."""
         self._transactional_enabled = True
         self._transactional_pending = {}
 
@@ -395,10 +483,9 @@ class StateManager:
         self._transactional_pending[key] = value
 
     def commit_transaction(self) -> None:
-        """Commit all pending transactional writes to global state and KV storage."""
+        """Commit all pending transactional writes to global state, KV storage, and MemoryStore."""
         for key, value in self._transactional_pending.items():
             if value is None:
-                # None means delete
                 self._global.pop(key, None)
                 self._storage.pop(key, None)
             else:
@@ -406,18 +493,22 @@ class StateManager:
                 self._storage[key] = value
         self._transactional_pending = {}
         self._transactional_enabled = False
+        if self._memory_store.in_transaction:
+            self._memory_store.commit_transaction()
 
     def rollback_transaction(self) -> None:
         """Rollback all pending transactional writes."""
         self._transactional_pending = {}
         self._transactional_enabled = False
+        if self._memory_store.in_transaction:
+            self._memory_store.rollback_transaction()
 
     @property
     def in_transaction(self) -> bool:
         """Check if transaction is in progress."""
-        return self._transactional_enabled
+        return self._transactional_enabled or self._memory_store.in_transaction
 
-    # ========== Dedicated KV Storage (Memory_I/O) ==========
+    # ========== Dedicated KV Storage (Storage) ==========
 
     def get_storage(self, key: str, default: Any = None) -> tuple[Any, bool]:
         """Get value from KV storage; checks pending transactional writes first."""
@@ -556,9 +647,6 @@ class StateManager:
             if cur is None:
                 return None
             if idx == 0 and is_message_root and isinstance(cur, dict) and cur.get("role") == "assistant":
-                if seg == "has_tool_calls" and "has_tool_calls" not in cur:
-                    cur = bool(cur.get("tool_calls"))
-                    continue
                 if seg == "reasoning" and "reasoning" not in cur:
                     cur = cur.get("reasoning_content", "")
                     continue
@@ -854,6 +942,46 @@ class ExecutionContext:
     def graph_id(self) -> str:
         return self._state.graph_id
 
+    @property
+    def session_id(self) -> str:
+        return self._state.session_id
+
+    @property
+    def iteration(self) -> int:
+        return self._state.iteration
+
+    @property
+    def ctx_mount(self) -> tuple[str, ...]:
+        return self._state.ctx_mount
+
+    def ctx_bucket(self) -> dict[str, Any]:
+        """Return the mounted flat ctx dict for this graph/subgraph."""
+        return self._state.ctx_bucket()
+
+    def get_run(self, key: str, default: Any = None) -> Any:
+        """Read a per-run value (cleared automatically on each execute() call)."""
+        return self._state.get_run_flag(key, default)
+
+    def set_run(self, key: str, value: Any) -> None:
+        """Write a per-run value (cleared automatically on each execute() call)."""
+        self._state.set_run_flag(key, value)
+
+    def get_ctx(self, key: str, default: Any = None) -> Any:
+        """Read a value from the mounted flat ctx."""
+        return self._state.get_ctx(key, default)
+
+    def set_ctx(self, key: str, value: Any) -> None:
+        """Write a value to the mounted flat ctx."""
+        self._state.set_ctx(key, value)
+
+    def delete_ctx(self, key: str) -> bool:
+        """Delete a key from the mounted flat ctx."""
+        return self._state.delete_ctx(key)
+
+    def clear_ctx(self) -> None:
+        """Clear all keys in the mounted flat ctx."""
+        self._state.clear_ctx()
+
     def get(self, key: str, default: Any = None) -> Any:
         """
         Get value from node-scoped metadata or global context with CoW support.
@@ -935,7 +1063,7 @@ class ExecutionContext:
                     f"Node '{node_id}' performed in-place mutation on '{key}' "
                     f"without declaring it as large_object. This can cause "
                     f"data races in PARALLEL mode. Declare it in "
-                    f"manifest.json context.large_object_keys or use "
+                    f"manifest.json runtime.large_object_keys or use "
                     f"context.set() instead of direct mutation.",
                     RuntimeWarning,
                     stacklevel=2,

@@ -1,13 +1,5 @@
 /* Right-side Inspector: Node & Edge properties, Type-aware Config Editor, Router Builder, Outputs */
-const ROUTER_OPS = [
-  ['eq', 'eq ='], ['ne', 'ne ≠'], ['gt', 'gt >'], ['gte', 'gte ≥'],
-  ['lt', 'lt <'], ['lte', 'lte ≤'], ['contains', 'contains'], ['notContains', 'notContains'],
-  ['startsWith', 'startsWith'], ['endsWith', 'endsWith'], ['in', 'in'], ['notIn', 'notIn'],
-  ['exists', 'exists'], ['notExists', 'notExists'], ['matchRegex', 'matchRegex'], ['notMatchRegex', 'notMatchRegex'],
-];
-
 function updIns() {
-  if (S.activeTab === 'context') return;
   const ic = document.getElementById('ic');
   if (!ic) return;
 
@@ -48,7 +40,6 @@ function updIns() {
           <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="2"/>
         </svg>
         <span>Click any node or edge to inspect</span>
-        <span style="font-size:10px;color:var(--text-dim);">Drag nodes from the left palette or right-click canvas</span>
       </div>`;
     return;
   }
@@ -61,7 +52,7 @@ function updIns() {
     <div class="flex items-center justify-between gap-2 mb-3">
       <div class="flex items-center gap-2 min-w-0">
         <i class="${d.ic}" style="color:${d.cl};"></i>
-        <span class="font-bold text-xs truncate" style="color:var(--text-focus);">${esc(n.id)}</span>
+        <span class="font-semibold text-[13.5px] truncate" style="color:var(--text-focus);">${esc(n.label || n.id)}</span>
         <span class="node-badge" style="color:${d.cl};">${esc(d.bd)}</span>
       </div>
       <div class="flex items-center gap-1">
@@ -71,19 +62,14 @@ function updIns() {
     </div>
 
     <div class="cfg-card">
-      <span class="section-label">Node Parameters</span>
-      <div class="space-y-2">
+      <div class="ins-meta-grid">
         <div>
-          <span class="text-[11px] block mb-1">Node ID</span>
+          <span class="ins-field-lbl">ID</span>
           <input class="input-box" value="${escAttr(n.id)}" onchange="updId('${escAttr(n.id)}',this.value)">
         </div>
         <div>
-          <span class="text-[11px] block mb-1">Label</span>
+          <span class="ins-field-lbl">Label</span>
           <input class="input-box" value="${escAttr(n.label)}" onchange="updLbl('${escAttr(n.id)}',this.value)">
-        </div>
-        <div>
-          <span class="text-[11px] block mb-1">Type</span>
-          <input class="input-box" value="${escAttr(n.type)}" readonly style="opacity:.65">
         </div>
       </div>
     </div>`;
@@ -110,26 +96,34 @@ function updIns() {
         onChange: (val) => routerSetCond(n.id, i, 'operator', val),
       });
       h += `
-        <div class="p-2 rounded border mb-2" style="border-color:var(--border);background:var(--bg-canvas);font-size:10px;">
-          <div class="flex items-center justify-between mb-1.5">
-            <span style="color:var(--orange);font-weight:700;font-family:var(--font-mono);">[${esc(portName)}]</span>
-            <button class="btn btn-sm btn-danger" style="padding:1px 5px;" onclick="routerDelCond('${escAttr(n.id)}',${i})"><i class="fas fa-times"></i></button>
+        <div class="router-rule">
+          <div class="router-rule-head">
+            <input class="router-branch-inp" value="${escAttr(portName)}" placeholder="branch name" title="Edit output port name" onchange="routerRenameOut('${escAttr(n.id)}',${i},this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}">
+            <button type="button" class="ins-icon-rm" title="Remove branch" onclick="routerDelCond('${escAttr(n.id)}',${i})"><i class="fas fa-trash-can"></i></button>
           </div>
-          <div class="flex gap-1 mb-1">
-            <input class="input-box" value="${escAttr(c.ref || 'input')}" placeholder="ref (e.g. input)" style="flex:1;font-size:10px;padding:3px 6px;" onchange="routerSetCond('${escAttr(n.id)}',${i},'ref',this.value)">
+          <div class="router-rule-expr">
+            <input class="input-box" value="${escAttr(c.ref || 'input')}" placeholder="ref" onchange="routerSetCond('${escAttr(n.id)}',${i},'ref',this.value)">
             ${opSelectHtml}
           </div>
-          <input class="input-box" value="${escAttr(c.value ?? '')}" placeholder="value" style="font-size:10px;padding:3px 6px;" onchange="routerSetCond('${escAttr(n.id)}',${i},'value',this.value)">
+          <input class="input-box" value="${escAttr(c.value ?? '')}" placeholder="value" onchange="routerSetCond('${escAttr(n.id)}',${i},'value',this.value)">
         </div>`;
     });
     h += `
-      <button class="btn btn-sm btn-block mb-2" onclick="routerAddCond('${escAttr(n.id)}')"><i class="fas fa-plus"></i> Add Condition</button>
-      <div>
-        <span class="text-[11px] block mb-1">Default Branch</span>
-        <input class="input-box" value="${escAttr(n.config.default || '')}" placeholder="fallback" onchange="updCfg('${escAttr(n.id)}','default',this.value)">
+      <button type="button" class="router-add-btn" onclick="routerAddCond('${escAttr(n.id)}')"><i class="fas fa-plus"></i> Add Condition</button>
+      <div class="mt-3">
+        <span class="ins-field-lbl">Default Branch</span>
+        <input class="input-box" value="${escAttr(n.config.default || '')}" placeholder="fallback" onchange="routerSetDefault('${escAttr(n.id)}',this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}">
       </div>`;
   } else {
-    const entries = Object.entries(n.config || {});
+    const normT = normalizeType(n.type);
+    const cfgObj = Object.assign({}, n.config || {});
+    if ((normT === 'Storage' || normT === 'Context') && !Object.prototype.hasOwnProperty.call(cfgObj, 'mode')) {
+      cfgObj.mode = 'read';
+    }
+    if (normT === 'Context' && !Object.prototype.hasOwnProperty.call(cfgObj, 'key')) {
+      cfgObj.key = '';
+    }
+    const entries = Object.entries(cfgObj);
     if (!entries.length) {
       h += `<div class="text-[11px]" style="color:var(--text-dim);">No config fields. Click <b>+ Field</b> to add one.</div>`;
     } else {
@@ -142,18 +136,6 @@ function updIns() {
   }
   h += `</div>`;
 
-  // Ports summary
-  const ops = outPorts(n);
-  const ips = inpPorts(n);
-  h += `
-    <div class="cfg-card">
-      <span class="section-label">Ports</span>
-      <div style="font-size:10px;color:var(--text-dim);font-family:var(--font-mono);line-height:1.6;">
-        <div><b>In:</b> ${ips.length ? esc(ips.join(', ')) : '—'}</div>
-        <div><b>Out:</b> ${ops.length ? esc(ops.join(', ')) : '—'}</div>
-      </div>
-    </div>`;
-
   if (n.type === 'SubGraph') {
     const bundlePath = (n.config && n.config.bundle) ? n.config.bundle : '';
     h += `
@@ -163,31 +145,32 @@ function updIns() {
       </button>`;
   }
 
-  if (n.type === 'Destructure') {
-    const origin = resolveDestructureSource(n.id);
-    const originDesc = origin ? `${origin.nodeId}.${origin.portPath}` : 'Unlinked';
-    h += `<div class="cfg-card"><div class="text-[10px]" style="color:var(--cyan);">Visual unpack node (${esc(originDesc)}) — compiled into dotted edges on save/run.</div></div>`;
-  }
-
-  // Last Execution Output Card
+  // Last Execution Output Card (only shown once node has run or produced output)
   const lastOut = S.nodeOutputs[n.id];
-  const stClr = st === 'completed' ? 'var(--green)' : st === 'failed' ? 'var(--red)' : st === 'running' ? 'var(--orange)' : 'var(--text-dim)';
-  h += `
-    <div class="cfg-card">
-      <div class="flex items-center justify-between mb-2">
-        <span class="section-label" style="margin:0;">Last Output</span>
-        <div class="flex items-center gap-1.5">
-          <span style="font-size:10px;font-weight:700;color:${stClr};">${esc(st)}</span>
-          ${dur !== undefined ? `<span class="node-dur">${Math.round(dur)}ms</span>` : ''}
-          ${lastOut !== undefined ? `<button class="btn btn-sm" title="Copy JSON" onclick="copyText(JSON.stringify(S.nodeOutputs['${escAttr(n.id)}'],null,2),'Output copied')"><i class="fas fa-copy"></i></button>` : ''}
+  if (lastOut !== undefined || st !== 'idle') {
+    const mdCandidate = lastOut !== undefined && typeof extractMarkdownText === 'function' ? extractMarkdownText(lastOut) : null;
+    const useMdView = Boolean(S.inspectorMd && mdCandidate && typeof renderMarkdown === 'function');
+    const stClr = st === 'completed' ? 'var(--green)' : st === 'failed' ? 'var(--red)' : st === 'running' ? 'var(--orange)' : 'var(--text-dim)';
+    h += `
+      <div class="cfg-card">
+        <div class="flex items-center justify-between mb-2">
+          <span class="section-label" style="margin:0;">Output</span>
+          <div class="flex items-center gap-1.5">
+            <span style="font-size:11px;font-weight:600;color:${stClr};">${esc(st)}</span>
+            ${dur !== undefined ? `<span class="node-dur">${Math.round(dur)}ms</span>` : ''}
+            ${mdCandidate ? `<button class="btn btn-sm ${S.inspectorMd ? 'active' : ''}" style="padding:1px 6px;font-size:10px;" title="Toggle Markdown / JSON" onclick="S.inspectorMd=!S.inspectorMd;updIns();">${S.inspectorMd ? 'MD' : 'JSON'}</button>` : ''}
+            ${lastOut !== undefined ? `<button class="btn btn-sm" title="Copy JSON" onclick="copyText(JSON.stringify(S.nodeOutputs['${escAttr(n.id)}'],null,2),'Output copied')"><i class="fas fa-copy"></i></button>` : ''}
+          </div>
         </div>
-      </div>
-      ${
-        lastOut !== undefined
-          ? `<pre class="output-preview">${esc(typeof lastOut === 'string' ? lastOut : JSON.stringify(lastOut, null, 2))}</pre>`
-          : `<div class="text-[10px]" style="color:var(--text-dim);">No execution output captured yet.</div>`
-      }
-    </div>`;
+        ${
+          lastOut !== undefined
+            ? (useMdView
+                ? `<div class="output-preview md-preview-box">${renderMarkdown(mdCandidate)}</div>`
+                : `<pre class="output-preview">${esc(typeof lastOut === 'string' ? lastOut : JSON.stringify(lastOut, null, 2))}</pre>`)
+            : ''
+        }
+      </div>`;
+  }
 
   ic.innerHTML = h;
 
@@ -204,106 +187,196 @@ function updIns() {
   }
 }
 
+function getAvailableCtxKeyOptions() {
+  const map = new Map();
+  const addKey = (key, desc) => {
+    const k = String(key || '').trim();
+    if (!k) return;
+    if (!map.has(k)) map.set(k, { value: k, label: k, desc: desc || '' });
+  };
+  // 1. Live runtime ctx keys (if fetched)
+  const rawCtx = (typeof _lastContextObj !== 'undefined' && _lastContextObj && _lastContextObj.ctx) ? _lastContextObj.ctx : null;
+  if (rawCtx && typeof rawCtx === 'object') {
+    const predMounts = (typeof getPredictedCtxMounts === 'function')
+      ? getPredictedCtxMounts(typeof _lastContextObj !== 'undefined' ? _lastContextObj : {})
+      : {};
+    Object.entries(rawCtx).forEach(([k, v]) => {
+      if (v && typeof v === 'object' && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(predMounts, k)) {
+        Object.keys(v).forEach((subK) => addKey(`${k}.${subK}`, `live · /${k}`));
+      } else {
+        addKey(k, 'live · /');
+      }
+    });
+  }
+  // 2. Predicted ctx keys (backend + live canvas S.nodes)
+  if (typeof getPredictedCtxMounts === 'function') {
+    const pred = getPredictedCtxMounts(typeof _lastContextObj !== 'undefined' ? _lastContextObj : {});
+    Object.entries(pred || {}).forEach(([mount, keysObj]) => {
+      if (mount === 'nodeOutputs' || mount === 'global') return;
+      Object.entries(keysObj || {}).forEach(([k, info]) => {
+        const fullKey = mount === '/' ? k : `${mount}.${k}`;
+        const hint = [info && info.type && info.type !== 'any' ? info.type : '', (info && info.modes ? info.modes.join('/') : '')].filter(Boolean).join(' · ');
+        addKey(fullKey, hint || `predicted · ${mount}`);
+        (info && info.paths || []).forEach((p) => addKey(mount === '/' ? p : `${mount}.${p}`, 'path'));
+      });
+    });
+  }
+  return Array.from(map.values());
+}
+
+function openCtxKeyDropdown(triggerEl, nodeId, fieldKey) {
+  const n = $(nodeId);
+  const curVal = n && n.config ? String(n.config[fieldKey] ?? '') : '';
+  const opts = getAvailableCtxKeyOptions();
+  if (!opts.length) {
+    toast('No existing Ctx keys yet — type a new key directly', 'info');
+    return;
+  }
+  if (typeof openMdMenu === 'function') {
+    openMdMenu(triggerEl, opts, curVal, (val) => {
+      updCfg(nodeId, fieldKey, val);
+    });
+  }
+}
+
+async function openLlmProviderDropdown(triggerEl, nodeId, fieldKey) {
+  const n = $(nodeId);
+  const curVal = n && n.config ? String(n.config[fieldKey] ?? '') : '';
+  let opts = [];
+  if (S.apiOnline) {
+    try {
+      const res = await api('GET', '/api/llm/providers');
+      if (res && Array.isArray(res.providers)) {
+        opts = res.providers.map((p) => ({
+          value: p.name,
+          label: p.name,
+          desc: p.configured
+            ? `configured${p.defaultModel ? ` · ${p.defaultModel}` : ''}`
+            : (p.baseUrl || 'preset'),
+        }));
+      }
+    } catch (_) {}
+  }
+  if (!opts.length) {
+    const schema = (typeof getConfigFieldSchema === 'function') ? getConfigFieldSchema('LLM_Task', 'provider') : null;
+    const sugs = (schema && Array.isArray(schema.suggestions)) ? schema.suggestions : ['deepseek', 'openai', 'anthropic'];
+    opts = sugs.map((s) => ({ value: s, label: s, desc: 'preset' }));
+  }
+  if (typeof openMdMenu === 'function') {
+    openMdMenu(triggerEl, opts, curVal, (val) => {
+      updCfg(nodeId, fieldKey, val);
+    });
+  }
+}
+
+async function openLlmModelDropdown(triggerEl, nodeId, fieldKey) {
+  const n = $(nodeId);
+  const curVal = n && n.config ? String(n.config[fieldKey] ?? '') : '';
+  const provider = (n && n.config && n.config.provider) ? String(n.config.provider).trim() : 'deepseek';
+  if (!S.apiOnline) {
+    toast('Backend offline — enter model ID directly', 'info');
+    return;
+  }
+  const origHtml = triggerEl.innerHTML;
+  triggerEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+  triggerEl.disabled = true;
+  try {
+    const res = await api('GET', `/api/llm/models?provider=${encodeURIComponent(provider)}`);
+    const details = (res && Array.isArray(res.details) && res.details.length)
+      ? res.details
+      : ((res && Array.isArray(res.models)) ? res.models.map((m) => ({ id: m, name: m })) : []);
+    if (!details.length) {
+      toast((res && res.error) ? `No models found: ${res.error}` : `No models found for ${provider}`, 'warn');
+      return;
+    }
+    const defaultModel = (res && res.defaultModel) ? String(res.defaultModel) : '';
+    const srcTag = (res && res.source === 'remote') ? 'live' : 'fallback';
+    const opts = details.map((m) => {
+      const mid = String(m.id || '');
+      const parts = [];
+      if (mid === defaultModel) parts.push('default');
+      if (m.type && m.type !== 'chat') parts.push(m.type);
+      if (m.name && m.name !== mid) parts.push(m.name);
+      parts.push(srcTag);
+      return { value: mid, label: mid, desc: parts.join(' · ') };
+    });
+    if (res && res.source !== 'remote' && res.error) {
+      toast(`Using fallback model list (${res.error})`, 'warn');
+    }
+    if (typeof openMdMenu === 'function') {
+      openMdMenu(triggerEl, opts, curVal, (val) => {
+        updCfg(nodeId, fieldKey, val);
+      });
+    }
+  } catch (e) {
+    toast(`Failed to fetch models: ${e && e.message ? e.message : e}`, 'warn');
+  } finally {
+    triggerEl.innerHTML = origHtml;
+    triggerEl.disabled = false;
+  }
+}
+
 function renderConfigField(n, k, v) {
   const nid = escAttr(n.id);
   const keyAttr = escAttr(k);
-  const delBtn = `<button class="btn btn-sm" style="padding:1px 5px;color:var(--text-dim);" title="Remove field" onclick="removeConfigField('${nid}','${keyAttr}')">&times;</button>`;
-  const header = `<div class="flex items-center justify-between mb-1"><span class="text-[11px]" style="color:var(--text-focus);font-family:var(--font-mono);">${esc(k)}</span>${delBtn}</div>`;
+  const normType = normalizeType(n.type);
+  const fieldSchema = (typeof getConfigFieldSchema === 'function') ? getConfigFieldSchema(n.type, k) : null;
+  const descTitle = fieldSchema && fieldSchema.description ? ` title="${escAttr(fieldSchema.description)}"` : '';
+  const delBtn = `<button type="button" class="ins-icon-rm cfg-field-del" title="Remove field" onclick="removeConfigField('${nid}','${keyAttr}')"><i class="fas fa-trash-can"></i></button>`;
+  const header = `<div class="flex items-center justify-between mb-1"><span class="ins-field-lbl" style="margin:0;font-family:var(--font-mono);"${descTitle}>${esc(k)}</span>${delBtn}</div>`;
 
-  if (typeof v === 'boolean') {
-    return `<div>${header}<label class="flex items-center gap-2 text-[11px] cursor-pointer"><input type="checkbox" ${v ? 'checked' : ''} onchange="updCfg('${nid}','${keyAttr}',this.checked)"><span>${v ? 'true' : 'false'}</span></label></div>`;
+  // Editable Ctx key combobox: pick existing/predicted Ctx key OR type a new key directly
+  if ((normType === 'Context' && k === 'key') || (normType === 'Prompt_Builder' && k === 'history')) {
+    return `<div class="cfg-field">${header}<div class="ctx-combo-wrap"><input class="input-box ctx-combo-input" value="${escAttr(v ?? '')}" placeholder="Context key" onchange="updCfg('${nid}','${keyAttr}',this.value)"><button type="button" class="ctx-combo-btn" title="Choose existing Ctx key" onclick="event.stopPropagation();openCtxKeyDropdown(this,'${nid}','${keyAttr}')"><i class="fas fa-chevron-down"></i></button></div></div>`;
   }
-  if (typeof v === 'number') {
-    return `<div>${header}<input type="number" step="any" class="input-box" value="${escAttr(v)}" onchange="updCfg('${nid}','${keyAttr}',this.value===''?0:Number(this.value))"></div>`;
+  if (normType === 'LLM_Task' && k === 'provider') {
+    return `<div class="cfg-field">${header}<div class="ctx-combo-wrap"><input class="input-box ctx-combo-input" value="${escAttr(v ?? '')}" placeholder="Provider" onchange="updCfg('${nid}','${keyAttr}',this.value)"><button type="button" class="ctx-combo-btn" title="Choose LLM provider" onclick="event.stopPropagation();openLlmProviderDropdown(this,'${nid}','${keyAttr}')"><i class="fas fa-chevron-down"></i></button></div></div>`;
   }
-  if (k === 'script_trust_level') {
+  if (normType === 'LLM_Task' && k === 'model') {
+    return `<div class="cfg-field">${header}<div class="ctx-combo-wrap"><input class="input-box ctx-combo-input" value="${escAttr(v ?? '')}" placeholder="Model ID" onchange="updCfg('${nid}','${keyAttr}',this.value)"><button type="button" class="ctx-combo-btn" title="Fetch models from provider" onclick="event.stopPropagation();openLlmModelDropdown(this,'${nid}','${keyAttr}')"><i class="fas fa-chevron-down"></i></button></div></div>`;
+  }
+
+  if (fieldSchema && fieldSchema.widget === 'select' && Array.isArray(fieldSchema.options)) {
     const selHtml = mdSelectHtml({
       key: `cfg_${n.id}_${k}`,
-      value: v,
-      options: [
-        { value: 'sandboxed', label: 'sandboxed', desc: 'Restricted AST expression sandbox' },
-        { value: 'developer', label: 'developer', desc: 'Standard safe Python subset' },
-        { value: 'trusted', label: 'trusted', desc: 'Full local Python runtime' },
-      ],
+      value: String(v ?? fieldSchema.default ?? ''),
+      options: fieldSchema.options,
       onChange: (val) => updCfg(n.id, k, val),
     });
-    return `<div>${header}${selHtml}</div>`;
+    return `<div class="cfg-field">${header}${selHtml}</div>`;
   }
-  if (n.type === 'Memory_I/O' && k === 'mode') {
-    const selHtml = mdSelectHtml({
-      key: `cfg_${n.id}_${k}`,
-      value: v,
-      options: [
-        { value: 'read', label: 'read', desc: 'Read stored key from memory' },
-        { value: 'write', label: 'write', desc: 'Persist key/value pair' },
-        { value: 'delete', label: 'delete', desc: 'Remove key from memory' },
-      ],
-      onChange: (val) => updCfg(n.id, k, val),
-    });
-    return `<div>${header}${selHtml}</div>`;
+  if (fieldSchema && fieldSchema.widget === 'datalist' && Array.isArray(fieldSchema.suggestions)) {
+    const listId = `cfgList_${escAttr(normalizeType(n.type))}_${keyAttr}`;
+    const optsHtml = fieldSchema.suggestions.map((s) => `<option value="${escAttr(s)}">`).join('');
+    return `<div class="cfg-field">${header}<input class="input-box" list="${listId}" value="${escAttr(v ?? '')}" onchange="updCfg('${nid}','${keyAttr}',this.value)"><datalist id="${listId}">${optsHtml}</datalist></div>`;
   }
-  if (n.type === 'LLM_Task' && k === 'provider') {
-    return `<div>${header}<input class="input-box" list="llmProviders" value="${escAttr(v)}" onchange="updCfg('${nid}','${keyAttr}',this.value)"><datalist id="llmProviders"><option value="deepseek"><option value="openai"><option value="anthropic"><option value="openrouter"><option value="qwen"><option value="dashscope"><option value="gemini"><option value="ollama"><option value="groq"><option value="zhipu"><option value="moonshot"></datalist></div>`;
+  if (typeof v === 'boolean' || (fieldSchema && fieldSchema.type === 'boolean')) {
+    const checked = Boolean(v);
+    return `<div class="cfg-field">${header}<label class="flex items-center gap-2 text-[11px] cursor-pointer"><input type="checkbox" ${checked ? 'checked' : ''} onchange="updCfg('${nid}','${keyAttr}',this.checked)"><span>${checked ? 'true' : 'false'}</span></label></div>`;
   }
-  if (n.type === 'LLM_Task' && k === 'thinking') {
-    const selHtml = mdSelectHtml({
-      key: `cfg_${n.id}_${k}`,
-      value: String(v ?? 'auto'),
-      options: [
-        { value: 'auto', label: 'auto', desc: 'Use provider/model default behavior' },
-        { value: 'on', label: 'on', desc: 'Enable extended thinking / reasoning' },
-        { value: 'off', label: 'off', desc: 'Disable extended thinking / reasoning' },
-      ],
-      onChange: (val) => updCfg(n.id, k, val),
-    });
-    return `<div>${header}${selHtml}</div>`;
+  if (typeof v === 'number' || (fieldSchema && fieldSchema.type === 'number')) {
+    return `<div class="cfg-field">${header}<input type="number" step="any" class="input-box" value="${escAttr(v ?? fieldSchema?.default ?? 0)}" onchange="updCfg('${nid}','${keyAttr}',this.value===''?0:Number(this.value))"></div>`;
   }
-  if (n.type === 'LLM_Task' && k === 'thinking_effort') {
-    const selHtml = mdSelectHtml({
-      key: `cfg_${n.id}_${k}`,
-      value: String(v ?? 'medium'),
-      options: [
-        { value: 'none', label: 'none', desc: 'Disable reasoning effort' },
-        { value: 'minimal', label: 'minimal', desc: 'Minimal reasoning tokens' },
-        { value: 'low', label: 'low', desc: 'Low reasoning effort' },
-        { value: 'medium', label: 'medium', desc: 'Balanced reasoning effort' },
-        { value: 'high', label: 'high', desc: 'High reasoning effort' },
-        { value: 'xhigh', label: 'xhigh', desc: 'Maximum reasoning effort' },
-      ],
-      onChange: (val) => updCfg(n.id, k, val),
-    });
-    return `<div>${header}${selHtml}</div>`;
-  }
-  if (n.type === 'LLM_Task' && k === 'dialect') {
-    const selHtml = mdSelectHtml({
-      key: `cfg_${n.id}_${k}`,
-      value: String(v ?? 'auto'),
-      options: [
-        { value: 'auto', label: 'auto', desc: 'Auto-detect from provider/base_url/model' },
-        { value: 'openai', label: 'openai', desc: 'OpenAI Chat Completions API' },
-        { value: 'anthropic', label: 'anthropic', desc: 'Anthropic Messages API' },
-        { value: 'deepseek', label: 'deepseek', desc: 'DeepSeek reasoning & thinking API' },
-        { value: 'qwen', label: 'qwen', desc: 'Qwen / DashScope thinking API' },
-        { value: 'openrouter', label: 'openrouter', desc: 'OpenRouter unified reasoning API' },
-        { value: 'gemini', label: 'gemini', desc: 'Gemini OpenAI-compatible API' },
-        { value: 'ollama', label: 'ollama', desc: 'Local Ollama API' },
-      ],
-      onChange: (val) => updCfg(n.id, k, val),
-    });
-    return `<div>${header}${selHtml}</div>`;
-  }
-  if (n.type === 'LLM_Task' && k === 'tool_choice') {
-    return `<div>${header}<input class="input-box" list="llmToolChoices" value="${escAttr(v)}" onchange="updCfg('${nid}','${keyAttr}',this.value)"><datalist id="llmToolChoices"><option value="auto"><option value="none"><option value="required"></datalist></div>`;
+  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+    const rowsHtml = v.map((item, idx) =>
+      `<div class="cfg-list-row"><input class="input-box" value="${escAttr(item)}" onchange="updCfgListItem('${nid}','${keyAttr}',${idx},this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"><button type="button" class="ins-icon-rm cfg-list-rm" title="Remove" onclick="rmCfgListItem('${nid}','${keyAttr}',${idx})"><i class="fas fa-trash-can"></i></button></div>`
+    ).join('');
+    return `<div class="cfg-field">${header}<div class="cfg-list-stack">${rowsHtml}<button type="button" class="btn btn-sm" style="align-self:flex-start;" onclick="addCfgListItem('${nid}','${keyAttr}')"><i class="fas fa-plus"></i> Add</button></div></div>`;
   }
   if (typeof v === 'object' && v !== null) {
-    return `<div>${header}<textarea class="input-box" rows="3" onchange="updCfgJson('${nid}','${keyAttr}',this.value)">${esc(JSON.stringify(v, null, 2))}</textarea></div>`;
+    return `<div class="cfg-field">${header}<textarea class="input-box" rows="3" onchange="updCfgJson('${nid}','${keyAttr}',this.value)">${esc(JSON.stringify(v, null, 2))}</textarea></div>`;
   }
   const strVal = String(v == null ? '' : v);
-  const isMultiline = strVal.includes('\n') || strVal.length > 90 || k === 'script' || k === 'system_prompt' || k === 'template';
+  const isMultiline = (fieldSchema && fieldSchema.widget === 'textarea')
+    || strVal.includes('\n')
+    || strVal.length > 90
+    || k === 'script'
+    || k === 'system_prompt'
+    || k === 'template';
   if (isMultiline) {
-    return `<div>${header}<textarea class="input-box" rows="4" onchange="updCfg('${nid}','${keyAttr}',this.value)">${esc(strVal)}</textarea></div>`;
+    return `<div class="cfg-field">${header}<textarea class="input-box" rows="4" onchange="updCfg('${nid}','${keyAttr}',this.value)">${esc(strVal)}</textarea></div>`;
   }
-  return `<div>${header}<input class="input-box" value="${escAttr(strVal)}" onchange="updCfg('${nid}','${keyAttr}',this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"></div>`;
+  return `<div class="cfg-field">${header}<input class="input-box" value="${escAttr(strVal)}" onchange="updCfg('${nid}','${keyAttr}',this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"></div>`;
 }
 
 // Inspector mutators
@@ -353,6 +426,27 @@ window.updEdgePort = (idx, field, val) => {
   saveGraph();
 };
 
+window.inferScriptNodePorts = (node) => {
+  if (!node || !S.apiOnline || normalizeType(node.type) !== 'Script_Node') return;
+  const cfg = node.config || {};
+  api('POST', '/api/script/infer', {
+    script: cfg.script || '',
+    function: cfg.function || '',
+    subPath: S.activeSubGraphPath || '',
+  }).then((res) => {
+    if (!res) return;
+    const cur = $(node.id);
+    if (!cur) return;
+    cur.inp = (Array.isArray(res.inputs) && res.inputs.length)
+      ? res.inputs.map((p) => p.name)
+      : undefined;
+    cur.inferredResultKeys = Array.isArray(res.inferredResultKeys)
+      ? [...res.inferredResultKeys]
+      : [];
+    render();
+  }).catch(() => {});
+};
+
 function refreshNodePortsAfterConfig() {
   if (!S.apiOnline || S.activeSubGraphPath) return;
   setTimeout(() => {
@@ -363,6 +457,9 @@ function refreshNodePortsAfterConfig() {
           if (el) {
             el.out = m.outputs ? m.outputs.map((p) => p.name) : undefined;
             el.inp = m.inputs ? m.inputs.map((p) => p.name) : undefined;
+            if (Array.isArray(m.inferredResultKeys)) {
+              el.inferredResultKeys = [...m.inferredResultKeys];
+            }
           }
         });
         render();
@@ -377,9 +474,47 @@ window.updCfg = (id, k, v) => {
   if (!n.config) n.config = {};
   pushHist();
   n.config[k] = v;
+  if ((k === 'script' || k === 'function') && normalizeType(n.type) === 'Script_Node') {
+    n.inferredResultKeys = undefined;
+    n.inp = undefined;
+    inferScriptNodePorts(n);
+  }
   render();
   saveGraph();
   refreshNodePortsAfterConfig();
+};
+
+window.updCfgListItem = (id, k, idx, val) => {
+  const n = $(id);
+  if (!n) return;
+  const cur = Array.isArray(n.config && n.config[k]) ? [...n.config[k]] : [];
+  const trimmed = String(val || '').trim();
+  if (!trimmed) {
+    cur.splice(idx, 1);
+  } else {
+    cur[idx] = trimmed;
+  }
+  updCfg(id, k, cur);
+};
+
+window.rmCfgListItem = (id, k, idx) => {
+  const n = $(id);
+  if (!n) return;
+  const cur = Array.isArray(n.config && n.config[k]) ? [...n.config[k]] : [];
+  cur.splice(idx, 1);
+  updCfg(id, k, cur);
+};
+
+window.addCfgListItem = (id, k) => {
+  const n = $(id);
+  if (!n) return;
+  const cur = Array.isArray(n.config && n.config[k]) ? [...n.config[k]] : [];
+  cur.push('');
+  if (!n.config) n.config = {};
+  n.config[k] = cur;
+  updIns();
+  const inputs = document.querySelectorAll('#ic .cfg-list-row .input-box');
+  if (inputs.length) inputs[inputs.length - 1].focus();
 };
 
 window.updCfgJson = (id, k, raw) => {
@@ -423,9 +558,68 @@ window.routerAddCond = (id) => {
   pushHist();
   if (!n.config) n.config = {};
   if (!Array.isArray(n.config.conditions)) n.config.conditions = [];
-  n.config.conditions.push({ ref: 'input', operator: 'contains', value: '', output: `out_${n.config.conditions.length}` });
+  const used = new Set(n.config.conditions.map((c) => c.output).filter(Boolean));
+  if (n.config.default) used.add(String(n.config.default).trim());
+  let idx = 0;
+  while (used.has(`out_${idx}`)) idx += 1;
+  n.config.conditions.push({ ref: 'input', operator: 'contains', value: '', output: `out_${idx}` });
+  n.out = undefined;
   render();
   saveGraph();
+};
+
+window.routerRenameOut = (id, idx, rawName) => {
+  const n = $(id);
+  if (!n || !n.config || !Array.isArray(n.config.conditions) || !n.config.conditions[idx]) return;
+  const newName = (rawName || '').trim();
+  const oldName = n.config.conditions[idx].output || `out_${idx}`;
+  if (!newName) {
+    toast('Router output port name cannot be empty', 'warn');
+    updIns();
+    return;
+  }
+  if (newName === oldName) return;
+  const conflict = n.config.conditions.some((c, i) => i !== idx && c.output === newName)
+    || (n.config.default && String(n.config.default).trim() === newName);
+  if (conflict) {
+    toast(`Output port "${newName}" already exists on this Router`, 'warn');
+    updIns();
+    return;
+  }
+  pushHist();
+  n.config.conditions[idx].output = newName;
+  S.edges.forEach((e) => {
+    if (e.s === n.id && e.sp === oldName) e.sp = newName;
+  });
+  n.out = undefined;
+  render();
+  saveGraph();
+  refreshNodePortsAfterConfig();
+};
+
+window.routerSetDefault = (id, rawVal) => {
+  const n = $(id);
+  if (!n) return;
+  if (!n.config) n.config = {};
+  const newName = (rawVal || '').trim();
+  const oldName = (n.config.default || '').trim();
+  if (newName === oldName) return;
+  if (newName && Array.isArray(n.config.conditions) && n.config.conditions.some((c) => c.output === newName)) {
+    toast(`Output port "${newName}" already exists on this Router`, 'warn');
+    updIns();
+    return;
+  }
+  pushHist();
+  n.config.default = newName;
+  if (oldName && newName) {
+    S.edges.forEach((e) => {
+      if (e.s === n.id && e.sp === oldName) e.sp = newName;
+    });
+  }
+  n.out = undefined;
+  render();
+  saveGraph();
+  refreshNodePortsAfterConfig();
 };
 
 window.routerSetCond = (id, idx, field, val) => {
@@ -442,7 +636,7 @@ window.routerDelCond = (id, idx) => {
   if (!n || !n.config || !Array.isArray(n.config.conditions)) return;
   pushHist();
   n.config.conditions.splice(idx, 1);
-  n.config.conditions.forEach((cc, ii) => { cc.output = `out_${ii}`; });
+  n.out = undefined;
   render();
   saveGraph();
 };

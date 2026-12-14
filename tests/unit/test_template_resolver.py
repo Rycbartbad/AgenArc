@@ -323,3 +323,49 @@ class TestRecursiveTemplateResolution:
         tpl = "{% if a %}A1{% if b %}B1{% else %}B0{% endif %}A2{% else %}A0{% endif %}"
         assert resolve_control_flow(tpl, lambda k: {"a": True, "b": False}.get(k)) == "A1B0A2"
         assert resolve_control_flow(tpl, lambda k: {"a": False, "b": True}.get(k)) == "A0"
+
+    def test_resolve_vfs_and_template_skips_templates_for_code(self, tmp_path):
+        """Code assets (resolve_templates=False or .py VFS files) preserve {{key}} markers."""
+        bundle = tmp_path / "code_agent.agrc"
+        scripts_dir = bundle / "scripts"
+        scripts_dir.mkdir(parents=True)
+        script_file = scripts_dir / "render.py"
+        script_code = "TOKEN = '{{FACTS}}'\nresult = '<<OK>>'.replace('<<OK>>', TOKEN)\n"
+        script_file.write_text(script_code, encoding="utf-8")
+
+        def bundle_getter():
+            return str(bundle)
+
+        # Explicit resolve_templates=False on inline code
+        assert (
+            resolve_vfs_and_template(
+                "TOKEN = '{{FACTS}}'",
+                lambda k: None,
+                bundle_getter,
+                allow_missing=True,
+                resolve_templates=False,
+            )
+            == "TOKEN = '{{FACTS}}'"
+        )
+
+        # .py VFS file resolved via agrc:// or relative path preserves {{FACTS}}
+        assert (
+            resolve_vfs_and_template(
+                "agrc://scripts/render.py",
+                lambda k: None,
+                bundle_getter,
+                allow_missing=True,
+            )
+            == script_code
+        )
+        assert (
+            resolve_vfs_and_template(
+                "scripts/render.py",
+                lambda k: None,
+                bundle_getter,
+                allow_missing=True,
+                allow_relative_file=True,
+                resolve_templates=False,
+            )
+            == script_code
+        )

@@ -23,6 +23,8 @@ class ExecutionEvent(StrEnum):
     EXECUTION_END = "execution:end"
     CONTEXT_UPDATE = "context:update"
     CHECKPOINT_SAVE = "checkpoint:save"
+    LLM_TOKEN = "llm:token"
+    LLM_REASONING = "llm:reasoning"
 
 
 class ExecutionEventEmitter:
@@ -131,5 +133,27 @@ class ExecutionEventEmitter:
             ExecutionEvent.CHECKPOINT_SAVE,
             {
                 "checkpointId": checkpoint_id,
+            },
+        )
+
+    def emit_llm_token(self, node_id: str, execution_id: str, chunk: str) -> None:
+        """Emit streaming LLM content token chunk."""
+        self.emit(
+            ExecutionEvent.LLM_TOKEN,
+            {
+                "nodeId": node_id,
+                "executionId": execution_id,
+                "chunk": chunk,
+            },
+        )
+
+    def emit_llm_reasoning(self, node_id: str, execution_id: str, chunk: str) -> None:
+        """Emit streaming LLM reasoning/thinking chunk."""
+        self.emit(
+            ExecutionEvent.LLM_REASONING,
+            {
+                "nodeId": node_id,
+                "executionId": execution_id,
+                "chunk": chunk,
             },
         )

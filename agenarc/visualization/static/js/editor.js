@@ -28,8 +28,32 @@ function updateEditorGutter(text) {
   gutter.textContent = nums;
 }
 
-function _highlight(text) {
+function _highlightPromptOrMarkdown(text) {
+  return text.split('\n').map((line) => {
+    if (/^\s*#{1,6}\s/.test(line)) {
+      return `<span class="hl-kw">${esc(line)}</span>`;
+    }
+    // Highlight Jinja/template expressions {{ ... }} and {% ... %} without altering line count
+    let out = '';
+    const re = /(\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      if (m.index > last) out += esc(line.slice(last, m.index));
+      out += `<span class="hl-key">${esc(m[0])}</span>`;
+      last = m.index + m[0].length;
+    }
+    if (last < line.length) out += esc(line.slice(last));
+    return out;
+  }).join('\n') + '\n';
+}
+
+function _highlight(rawText) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lang = S.currentFilePath ? S.currentFilePath.split('.').pop().toLowerCase() : '';
+  if (lang === 'pt' || lang === 'md' || lang === 'txt') {
+    return _highlightPromptOrMarkdown(text);
+  }
   const isJson = lang === 'json';
   const KEYWORDS = new Set([
     'if', 'else', 'elif', 'for', 'while', 'def', 'class', 'return', 'import', 'from', 'as',
@@ -125,6 +149,13 @@ async function openFileEditor(path) {
   if (!overlay) return;
   overlay.style.display = 'flex';
   overlay.querySelector('.editor-path').innerHTML = `<i class="fas fa-file-code mr-1" style="color:var(--cyan);"></i>${esc(path)}`;
+  const isMd = path.toLowerCase().endsWith('.md');
+  const prevBtn = document.getElementById('btnEditorPreview');
+  if (prevBtn) { prevBtn.style.display = isMd ? 'inline-flex' : 'none'; prevBtn.classList.remove('active'); }
+  const ew = document.getElementById('editorWrap');
+  const ep = document.getElementById('editorMdPreview');
+  if (ew) ew.style.display = 'flex';
+  if (ep) ep.style.display = 'none';
   const ta = document.getElementById('editorTextarea');
   ta.value = '';
   ta.disabled = true;
@@ -146,10 +177,14 @@ function showFileEditor(content, size) {
   const overlay = document.getElementById('editorOverlay');
   overlay.querySelector('.editor-size').textContent = size >= 1024 ? `${(size / 1024).toFixed(1)}KB` : `${size}B`;
   const ta = document.getElementById('editorTextarea');
-  ta.value = content;
+  const norm = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  ta.value = norm;
   ta.disabled = false;
-  document.getElementById('editorHighlight').innerHTML = _highlight(content);
-  updateEditorGutter(content);
+  document.getElementById('editorHighlight').innerHTML = _highlight(ta.value);
+  updateEditorGutter(ta.value);
+  ta.scrollTop = 0;
+  ta.scrollLeft = 0;
+  syncEditorScroll();
   updateEditorSaveBadge('saved');
   setTimeout(() => ta.focus(), 40);
 }
@@ -207,4 +242,23 @@ function setupEditorEvents() {
       autoSave();
     }
   });
+}
+
+function toggleEditorMarkdownPreview() {
+  const ew = document.getElementById('editorWrap');
+  const ep = document.getElementById('editorMdPreview');
+  const btn = document.getElementById('btnEditorPreview');
+  const ta = document.getElementById('editorTextarea');
+  if (!ew || !ep || !ta) return;
+  const showingPreview = ep.style.display !== 'none';
+  if (showingPreview) {
+    ep.style.display = 'none';
+    ew.style.display = 'flex';
+    if (btn) btn.classList.remove('active');
+  } else {
+    ep.innerHTML = typeof renderMarkdown === 'function' ? renderMarkdown(ta.value) : esc(ta.value);
+    ew.style.display = 'none';
+    ep.style.display = 'block';
+    if (btn) btn.classList.add('active');
+  }
 }

@@ -182,24 +182,30 @@ class ProtocolLoader:
         nodes = [self._parse_node(n) for n in data.get("nodes", [])]
         edges = [self._parse_edge(e) for e in data.get("edges", [])]
 
-        # Expand output_to_context shorthand into Context_Set nodes
+        # Expand output_to_context shorthand into Context write nodes
         nodes, edges = self._expand_output_to_context(nodes, edges)
 
+        raw_groups = data.get("groups") or []
+        groups = [dict(g) for g in raw_groups if isinstance(g, dict)]
+        raw_destrs = data.get("destructures") or []
+        destructures = [dict(d) for d in raw_destrs if isinstance(d, dict)]
         return Graph(
             version=data.get("version", "1.0.0"),
             errorNode=data.get("errorNode", ""),
             nodes=nodes,
             edges=edges,
+            groups=groups,
+            destructures=destructures,
         )
 
     def _expand_output_to_context(self, nodes: list[Node], edges: list[Edge]) -> tuple[list[Node], list[Edge]]:
         """
-        Expand output_to_context shorthand in node configs into Context_Set nodes.
+        Expand output_to_context shorthand in node configs into Context write nodes.
 
         When a node has output_to_context in its config like:
             "output_to_context": {"result": {"ref": "outputs.response"}}
 
-        This is expanded into a Context_Set node that runs after the original node.
+        This is expanded into a Context write node that runs after the original node.
 
         Args:
             nodes: List of parsed nodes
@@ -222,7 +228,7 @@ class ProtocolLoader:
             # Validate output ports exist on source node
             source_output_names = {p.name for p in node.outputs}
 
-            # Create a Context_Set node for each output_to_context entry
+            # Create a Context write node for each output_to_context entry
             for ctx_key, mapping in output_to_context.items():
                 ref = mapping.get("ref", "")
 
@@ -243,7 +249,7 @@ class ProtocolLoader:
                         stacklevel=2,
                     )
 
-                # Generate unique ID for the Context_Set node
+                # Generate unique ID for the Context write node
                 context_node_id = f"{node.id}_ctx_{ctx_key}"
 
                 # Check for collision with existing node IDs
@@ -251,19 +257,19 @@ class ProtocolLoader:
                     import warnings
 
                     warnings.warn(
-                        f"Generated Context_Set node ID '{context_node_id}' collides with existing node ID. Skipping.",
+                        f"Generated Context node ID '{context_node_id}' collides with existing node ID. Skipping.",
                         stacklevel=2,
                     )
                     continue
 
-                # Create the Context_Set node
-                # Store the context key name in config so Context_Set operator can read it
+                # Create the Context write node
+                # Store the context key name in config so Context operator can write it
                 context_node = Node(
                     id=context_node_id,
-                    type=NodeType.CONTEXT_SET,
+                    type=NodeType.CONTEXT,
                     label=f"Set {ctx_key}",
-                    config=NodeConfig(data={"_context_key": ctx_key}),
-                    metadata={"config": {"_context_key": ctx_key}},
+                    config=NodeConfig(data={"mode": "write", "scope": "global", "key": ctx_key}),
+                    metadata={},
                 )
 
                 # Create edge from original node's output to context node's value input
@@ -333,6 +339,7 @@ class ProtocolLoader:
             errorHandling=error_handling,
             checkpoint=data.get("checkpoint", False),
             idempotent=data.get("idempotent", True),
+            position=data.get("position") if isinstance(data.get("position"), dict) else None,
             metadata=data,
         )
 

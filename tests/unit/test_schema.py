@@ -113,7 +113,7 @@ class TestNode:
 
     def test_node_checkpoint_settings(self):
         """Test Node checkpoint settings."""
-        node = Node(id="test_node", type=NodeType.MEMORY_IO, label="Test", checkpoint=True, idempotent=False)
+        node = Node(id="test_node", type=NodeType.STORAGE, label="Test", checkpoint=True, idempotent=False)
         assert node.checkpoint is True
         assert node.idempotent is False
 
@@ -241,10 +241,11 @@ class TestEnums:
         assert NodeType.TRIGGER.value == "Trigger"
         assert NodeType.LLM_TASK.value == "LLM_Task"
         assert NodeType.ROUTER.value == "Router"
-        assert NodeType.MEMORY_IO.value == "Memory_I/O"
+        assert NodeType.STORAGE.value == "Storage"
         assert NodeType.SCRIPT_NODE.value == "Script_Node"
         assert NodeType.SUBGRAPH.value == "SubGraph"
-        assert NodeType.TOOL_EXECUTOR.value == "Tool_Executor"
+        assert NodeType.CONTEXT.value == "Context"
+        assert NodeType.MESSAGE_FILTER.value == "Message_Filter"
         assert NodeType.LOG.value == "Log"
 
     def test_error_strategy_values(self):

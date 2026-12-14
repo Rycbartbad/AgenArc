@@ -307,3 +307,26 @@ class TestGetConfigFunction:
             assert cfg.get_provider_config("openai")["thinking_effort"] == "high"
             assert cfg.get_provider_config("anthropic")["thinking_budget"] == "16384"
             assert cfg.get_provider_config("anthropic")["max_tokens"] == "32768"
+
+    def test_list_providers_collects_nested_legacy_and_env(self):
+        from agenarc.config import Config
+
+        with patch.dict(os.environ, {"AGENARC_GROQ_API_KEY": "g-key"}):
+            cfg = Config(
+                config_dict={
+                    "providers": {
+                        "opencode-go": {
+                            "api_key": "oc_sk_123",
+                            "base_url": "https://opencode.ai/zen/go/v1",
+                            "default_model": "deepseek-v4.1-flash",
+                        }
+                    },
+                    "openai": {"api_key": "oai-key", "default_model": "gpt-4o"},
+                    "agent": {"checkpoint_dir": "/tmp/cp"},
+                },
+                env_overrides=True,
+            )
+            listed = cfg.list_providers()
+            assert list(listed.keys()) == ["opencode-go", "openai", "groq"]
+            assert listed["opencode-go"]["default_model"] == "deepseek-v4.1-flash"
+            assert listed["groq"]["api_key"] == "g-key"

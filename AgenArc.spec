@@ -29,7 +29,6 @@ a = Analysis(
         'agenarc.operators.registry',
         'agenarc.operators.subgraph',
         'agenarc.operators.llm',
-        'agenarc.operators.tool_executor',
         'agenarc.operators.tool_schema',
         'agenarc.operators.router',
         'agenarc.operators.join',
@@ -60,6 +59,7 @@ a = Analysis(
         'agenarc.cli.commands.pack',
         'agenarc.cli.commands.visualize',
         'agenarc.cli.commands.init',
+        'agenarc.cli.commands.new',
         'agenarc.cli.commands.__init__',
         'agenarc.config',
         # External deps that might be missed

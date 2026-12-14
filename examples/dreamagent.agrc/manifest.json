@@ -1,0 +1,21 @@
+{
+  "manifest_version": "1.0",
+  "name": "DreamAgent",
+  "version": "1.0.0",
+  "entry": "flow.json",
+  "description": "Confined coding agent operating inside a single woven directory.",
+  "permissions": {
+    "prompts": "r--",
+    "scripts": "r--"
+  },
+  "security": {
+    "autonomy_level": "level_2"
+  },
+  "limits": {
+    "gas_budget": 10000,
+    "max_memory_mb": 256
+  },
+  "runtime": {
+    "hot_reload": false
+  }
+}

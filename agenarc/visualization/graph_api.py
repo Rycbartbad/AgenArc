@@ -9,6 +9,7 @@ from typing import Any
 
 from agenarc.engine.executor import ExecutionEngine, NodeStatus
 from agenarc.graph.traversal import GraphTraversal
+from agenarc.operators.builtin import infer_script_input_ports, infer_script_result_keys
 from agenarc.protocol.loader import LoaderError, ProtocolLoader, SchemaValidationError
 from agenarc.protocol.schema import Edge, Graph, Node, NodeConfig, NodeType, Port
 
@@ -28,16 +29,6 @@ def _to_jsonable(value: Any) -> Any:
     return value
 
 
-LEGACY_NODE_TYPE_ALIASES: dict[str, str] = {
-    "Memory_IO": NodeType.MEMORY_IO.value,
-}
-
-
-def _normalize_node_type_name(raw_type: str) -> str:
-    """Map legacy node type aliases (e.g. Memory_IO) to canonical NodeType values."""
-    return LEGACY_NODE_TYPE_ALIASES.get(raw_type, raw_type)
-
-
 def _frontend_edges_to_protocol(raw_edges: list[dict[str, Any]]) -> list[Edge]:
     """Convert frontend/protocol edge dicts into canonical Edge list without dropping multi-port edges."""
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -50,6 +41,7 @@ def _frontend_edges_to_protocol(raw_edges: list[dict[str, Any]]) -> list[Edge]:
     converted_edges: list[Edge] = []
     for (src, tgt), pair in by_pair.items():
         has_rich_edge = False
+        has_explicit_plain_ctrl = False
         seen_data: set[tuple[str, str]] = set()
         seen_named_ctrl: set[str] = set()
 
@@ -69,8 +61,10 @@ def _frontend_edges_to_protocol(raw_edges: list[dict[str, Any]]) -> list[Edge]:
                 if sp not in seen_named_ctrl:
                     seen_named_ctrl.add(sp)
                     converted_edges.append(Edge(source=src, sourcePort=sp, target=tgt))
+            elif flow_type == "control":
+                has_explicit_plain_ctrl = True
 
-        if not has_rich_edge:
+        if not has_rich_edge or has_explicit_plain_ctrl:
             converted_edges.append(Edge(source=src, sourcePort="", target=tgt))
 
     return converted_edges
@@ -79,7 +73,48 @@ def _frontend_edges_to_protocol(raw_edges: list[dict[str, Any]]) -> list[Edge]:
 logger = logging.getLogger(__name__)
 
 
-def node_to_dict(engine: ExecutionEngine, n: Any) -> dict[str, Any]:
+def resolve_script_source(raw_script: str, bundle_roots: list[Any]) -> str:
+    """Resolve an inline script or bundle-relative/agrc:// .py path to source text."""
+    if not isinstance(raw_script, str):
+        return ""
+    stripped_script = raw_script.strip()
+    is_rel_script = (
+        bool(stripped_script)
+        and "\n" not in stripped_script
+        and "\r" not in stripped_script
+        and not stripped_script.startswith(("/", "~", "http://", "https://"))
+        and stripped_script.endswith(".py")
+    )
+    if not (stripped_script.startswith("agrc://") or is_rel_script):
+        return raw_script
+    rel = (
+        stripped_script[len("agrc://") :].lstrip("/")
+        if stripped_script.startswith("agrc://")
+        else (stripped_script[2:] if stripped_script.startswith("./") else stripped_script)
+    )
+    if not rel:
+        return ""
+    import zipfile
+
+    for cand in bundle_roots:
+        if not cand:
+            continue
+        try:
+            broot = Path(cand).resolve()
+            if broot.is_dir():
+                target = (broot / rel).resolve()
+                if target.is_relative_to(broot) and target.is_file():
+                    return target.read_text(encoding="utf-8")
+            elif broot.is_file() and zipfile.is_zipfile(broot):
+                with zipfile.ZipFile(broot, "r") as zf:
+                    if rel in zf.namelist():
+                        return zf.read(rel).decode("utf-8", errors="replace")
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return ""
+
+
+def node_to_dict(engine: ExecutionEngine, n: Any, bundle_path: str | None = None) -> dict[str, Any]:
     """Convert a Node to a dict for Web Studio rendering."""
     raw_cfg = n.config.data if hasattr(n, "config") and hasattr(n.config, "data") else {}
     base: dict[str, Any] = {
@@ -90,13 +125,30 @@ def node_to_dict(engine: ExecutionEngine, n: Any) -> dict[str, Any]:
         "inputs": [],
         "outputs": [],
     }
+    if getattr(n, "position", None):
+        base["position"] = n.position
     is_join = n.type.value == "Join"
 
-    # Ensure Script_Node has default config keys
+    # Ensure Script_Node has default config keys & statically inferred input/output ports
     if n.type.value == "Script_Node":
         base["config"].setdefault("script", "")
+        base["config"].setdefault("function", "")
         base["config"].setdefault("timeout", 30)
         base["config"].setdefault("script_trust_level", "developer")
+        raw_script = base["config"].get("script", "")
+        entry_fn = str(base["config"].get("function") or "").strip() or None
+        resolved_script = resolve_script_source(
+            raw_script if isinstance(raw_script, str) else "",
+            [
+                bundle_path,
+                getattr(engine, "_bundle_path", None),
+                getattr(engine, "bundle_path", None),
+            ],
+        )
+        inferred_inputs = infer_script_input_ports(resolved_script, entry_function=entry_fn)
+        if inferred_inputs:
+            base["inputs"] = inferred_inputs
+        base["inferredResultKeys"] = infer_script_result_keys(resolved_script, entry_function=entry_fn)
 
     # Plugin node ports from agenarc.json manifest
     if n.type.value == "Plugin":
@@ -158,9 +210,9 @@ def node_to_dict(engine: ExecutionEngine, n: Any) -> dict[str, Any]:
         if operator:
             inp_ports = operator.get_input_ports()
             out_ports = operator.get_output_ports()
-            if inp_ports:
+            if inp_ports and not base["inputs"]:
                 base["inputs"] = [{"name": p.name, "type": p.type} for p in inp_ports]
-            if out_ports:
+            if out_ports and not base["outputs"]:
                 base["outputs"] = [{"name": p.name, "type": p.type} for p in out_ports]
     except Exception as e:
         logger.warning("Failed to get operator ports for %s: %s", n.id, e)
@@ -178,7 +230,7 @@ def get_graph_dict(engine: ExecutionEngine, bundle_path: str | None) -> dict[str
         return {
             "version": getattr(graph, "version", "1.0.0"),
             "bundlePath": str(bundle_path) if bundle_path else None,
-            "nodes": [node_to_dict(engine, n) for n in (getattr(graph, "nodes", []) or [])],
+            "nodes": [node_to_dict(engine, n, bundle_path=bundle_path) for n in (getattr(graph, "nodes", []) or [])],
             "edges": [
                 {
                     "source": e.source,
@@ -188,6 +240,8 @@ def get_graph_dict(engine: ExecutionEngine, bundle_path: str | None) -> dict[str
                 }
                 for e in (getattr(graph, "edges", []) or [])
             ],
+            "groups": list(getattr(graph, "groups", []) or []),
+            "destructures": list(getattr(graph, "destructures", []) or []),
         }
     except (AttributeError, TypeError):
         return {"version": "1.0.0", "nodes": [], "edges": []}
@@ -214,6 +268,7 @@ def persist_graph(graph: Graph, bundle_path: str | None, protocol_path: str | No
                     "type": type_reverse.get(n.type, str(n.type)),
                     "label": n.label,
                     "config": _to_jsonable(n.config.data) if hasattr(n, "config") and hasattr(n.config, "data") else {},
+                    **({"position": _to_jsonable(n.position)} if getattr(n, "position", None) else {}),
                 }
                 for n in graph.nodes
             ],
@@ -227,6 +282,10 @@ def persist_graph(graph: Graph, bundle_path: str | None, protocol_path: str | No
                 for e in graph.edges
             ],
         }
+        if getattr(graph, "groups", None):
+            flow_data["groups"] = _to_jsonable(graph.groups)
+        if getattr(graph, "destructures", None):
+            flow_data["destructures"] = _to_jsonable(graph.destructures)
         tmp_path = file_path.with_suffix(".flow.tmp")
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(flow_data, f, ensure_ascii=False, indent=2)
@@ -252,7 +311,7 @@ def save_graph_from_frontend(
         loader = ProtocolLoader()
         converted_nodes: list[Node] = []
         for n in data["nodes"]:
-            norm_type = _normalize_node_type_name(n.get("type", ""))
+            norm_type = n.get("type", "")
             ntype = type_map.get(norm_type)
             if not ntype:
                 continue
@@ -261,12 +320,24 @@ def save_graph_from_frontend(
                 cfg_data["conditions"] = [
                     loader._parse_condition(c) if isinstance(c, dict) else c for c in cfg_data["conditions"]
                 ]
+            raw_pos = n.get("position")
+            if (
+                isinstance(raw_pos, dict)
+                and isinstance(raw_pos.get("x"), (int, float))
+                and isinstance(raw_pos.get("y"), (int, float))
+            ):
+                node_pos = {"x": round(float(raw_pos["x"]), 1), "y": round(float(raw_pos["y"]), 1)}
+            elif isinstance(n.get("x"), (int, float)) and isinstance(n.get("y"), (int, float)):
+                node_pos = {"x": round(float(n["x"]), 1), "y": round(float(n["y"]), 1)}
+            else:
+                node_pos = None
             converted_nodes.append(
                 Node(
                     id=n["id"],
                     type=ntype,
                     label=n.get("label", n["id"]),
                     config=NodeConfig(data=cfg_data),
+                    position=node_pos,
                     metadata=n,
                 )
             )
@@ -312,10 +383,24 @@ def save_graph_from_frontend(
 
         converted_edges = _frontend_edges_to_protocol(data["edges"])
 
+        raw_groups = data.get("groups")
+        if isinstance(raw_groups, list):
+            clean_groups = [dict(g) for g in raw_groups if isinstance(g, dict) and g.get("id")]
+        else:
+            clean_groups = list(getattr(engine.graph, "groups", []) or []) if engine.graph else []
+
+        raw_destrs = data.get("destructures")
+        if isinstance(raw_destrs, list):
+            clean_destrs = [dict(d) for d in raw_destrs if isinstance(d, dict) and d.get("id")]
+        else:
+            clean_destrs = list(getattr(engine.graph, "destructures", []) or []) if engine.graph else []
+
         new_graph = Graph(
             version=engine.graph.version if engine.graph else "1.0.0",
             nodes=converted_nodes,
             edges=converted_edges,
+            groups=clean_groups,
+            destructures=clean_destrs,
         )
         engine._graph = new_graph
         engine._traversal = GraphTraversal(new_graph)
@@ -409,7 +494,7 @@ def validate_graph_dict(
         norm_nodes: list[dict[str, Any]] = [
             {
                 "id": str(n.get("id", "")),
-                "type": _normalize_node_type_name(str(n.get("type", ""))),
+                "type": (str(n.get("type", ""))),
                 "label": str(n.get("label") or n.get("id") or ""),
                 "config": n.get("config") if isinstance(n.get("config"), dict) else {},
             }

@@ -162,7 +162,7 @@ async def test_visualization_server_hook_execution_and_static_assets(tmp_path):
         multi_payload = {
             "nodes": [
                 {"id": "t", "type": "Trigger", "label": "Start", "config": {}},
-                {"id": "mem", "type": "Memory_IO", "label": "Memory", "config": {"mode": "read"}},
+                {"id": "mem", "type": "Storage", "label": "Memory", "config": {"mode": "read"}},
                 {"id": "l", "type": "Log", "label": "Out", "config": {}},
             ],
             "edges": [
@@ -201,7 +201,7 @@ async def test_visualization_server_hook_execution_and_static_assets(tmp_path):
         assert st_graph == 200
         saved_graph = json.loads(graph_body)
         node_types = {n["id"]: n["type"] for n in saved_graph["nodes"]}
-        assert node_types["mem"] == "Memory_I/O"
+        assert node_types["mem"] == "Storage"
         t_to_l = [e for e in saved_graph["edges"] if e["source"] == "t" and e["target"] == "l"]
         assert len(t_to_l) == 2
         assert {(e["sourcePort"], e["targetPort"]) for e in t_to_l} == {("payload", "message"), ("source", "data")}
@@ -313,8 +313,8 @@ async def test_visualization_websocket_origin_and_realtime_events(tmp_path):
 @pytest.mark.asyncio
 async def test_visualization_serializes_and_roundtrips_router_conditions(tmp_path):
     """GET /api/graph and POST /api/graph serialize Router Condition objects cleanly without TypeError."""
-    src_bundle = Path(__file__).resolve().parents[2] / "examples" / "my_first_agent.agrc"
-    bundle = tmp_path / "my_first_agent.agrc"
+    src_bundle = Path(__file__).resolve().parents[2] / "examples" / "pi.agrc"
+    bundle = tmp_path / "pi.agrc"
     shutil.copytree(src_bundle, bundle)
 
     engine = ExecutionEngine()
@@ -332,9 +332,10 @@ async def test_visualization_serializes_and_roundtrips_router_conditions(tmp_pat
         status, body = await _http_call(port, "GET", "/api/graph")
         assert status == 200
         graph_json = json.loads(body.decode("utf-8"))
-        router = next(n for n in graph_json["nodes"] if n["type"] == "Router")
+        router_ids = {n["id"] for n in graph_json["nodes"] if n["type"] == "Router"}
+        router = next(n for n in graph_json["nodes"] if n["id"] == "router")
         assert isinstance(router["config"]["conditions"], list)
-        assert router["config"]["conditions"][0]["output"] == "act"
+        assert router["config"]["conditions"][0]["output"] == "tool"
 
         save_payload = {
             "nodes": [
@@ -348,7 +349,7 @@ async def test_visualization_serializes_and_roundtrips_router_conditions(tmp_pat
                     "t": e["target"],
                     "tp": e.get("targetPort", ""),
                     "flowType": "control"
-                    if (e["source"] == router["id"] or (not e.get("sourcePort") and not e.get("targetPort")))
+                    if (e["source"] in router_ids or (not e.get("sourcePort") and not e.get("targetPort")))
                     else "data",
                 }
                 for e in graph_json["edges"]
@@ -368,9 +369,79 @@ async def test_visualization_serializes_and_roundtrips_router_conditions(tmp_pat
         status2, body2 = await _http_call(port, "GET", "/api/graph")
         assert status2 == 200
         disk_flow = json.loads((bundle / "flow.json").read_text(encoding="utf-8"))
-        disk_router = next(n for n in disk_flow["nodes"] if n["type"] == "Router")
-        assert disk_router["config"]["conditions"][0]["output"] == "act"
+        disk_router = next(n for n in disk_flow["nodes"] if n["id"] == "router")
+        assert disk_router["config"]["conditions"][0]["output"] == "tool"
         assert body2
+    finally:
+        await server.stop()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_visualization_server_exposes_llm_providers_and_models(monkeypatch, tmp_path):
+    from agenarc.config import Config
+
+    cfg = Config(
+        config_dict={
+            "providers": {
+                "opencode-go": {
+                    "api_key": "oc_sk_secret",
+                    "base_url": "https://opencode.ai/zen/go/v1",
+                    "default_model": "deepseek-v4.1-flash",
+                }
+            }
+        },
+        env_overrides=False,
+    )
+    monkeypatch.setattr("agenarc.config.get_config", lambda: cfg)
+    monkeypatch.setattr("agenarc.operators.llm._get_llm_config", lambda: cfg)
+    monkeypatch.setattr(
+        "agenarc.operators.llm.fetch_provider_models",
+        lambda provider, base_url=None: {
+            "provider": provider,
+            "baseUrl": "https://opencode.ai/zen/go/v1",
+            "defaultModel": "deepseek-v4.1-flash",
+            "models": ["deepseek-v4.1-flash", "gpt-6-luna"],
+            "details": [
+                {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "type": "chat"},
+                {"id": "gpt-6-luna", "name": "GPT-6 Luna", "type": "chat"},
+            ],
+            "source": "remote",
+            "error": None,
+        },
+    )
+
+    bundle = tmp_path / "m.agrc"
+    bundle.mkdir()
+    flow = {"version": "1.0.0", "nodes": [{"id": "t", "type": "Trigger", "label": "Start"}], "edges": []}
+    (bundle / "flow.json").write_text(json.dumps(flow), encoding="utf-8")
+
+    engine = ExecutionEngine(enable_checkpoint=False)
+    engine.register_default_operators()
+    engine.load_protocol(bundle)
+    server = VisualizationServer(engine=engine, host="127.0.0.1", port=0, bundle_path=str(bundle))
+    task = asyncio.create_task(server.start())
+    while server._server is None:
+        await asyncio.sleep(0.01)
+    port = server._server.sockets[0].getsockname()[1]
+
+    try:
+        st_p, body_p = await _http_call(port, "GET", "/api/llm/providers")
+        assert st_p == 200
+        p_json = json.loads(body_p.decode("utf-8"))
+        assert "oc_sk_secret" not in body_p.decode("utf-8")
+        oc = next(p for p in p_json["providers"] if p["name"] == "opencode-go")
+        assert oc["configured"] is True
+        assert oc["hasApiKey"] is True
+        assert oc["defaultModel"] == "deepseek-v4.1-flash"
+
+        st_m, body_m = await _http_call(port, "GET", "/api/llm/models?provider=opencode-go")
+        assert st_m == 200
+        m_json = json.loads(body_m.decode("utf-8"))
+        assert m_json["models"] == ["deepseek-v4.1-flash", "gpt-6-luna"]
+        assert m_json["source"] == "remote"
     finally:
         await server.stop()
         task.cancel()

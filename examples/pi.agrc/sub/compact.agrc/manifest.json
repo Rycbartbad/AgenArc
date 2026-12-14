@@ -1,0 +1,14 @@
+{
+  "manifest_version": "1.0",
+  "name": "compact",
+  "version": "1.0.0",
+  "entry": "flow.json",
+  "description": "Conversation compaction subgraph for pi.agrc.",
+  "permissions": {
+    "prompts": "r--",
+    "scripts": "r--"
+  },
+  "security": {
+    "autonomy_level": "level_1"
+  }
+}

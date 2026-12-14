@@ -2,60 +2,68 @@
   "version": "1.0.0",
   "nodes": [
     {
-      "id": "trigger_1",
-      "type": "Trigger",
-      "label": "触发入口"
-    },
-    {
       "id": "hotkey_listener",
       "type": "Plugin",
-      "label": "热键监听",
+      "label": "热键监听 (Alt+A)",
       "config": {
         "plugin": "hotkey"
       }
     },
     {
+      "id": "trigger",
+      "type": "Trigger",
+      "label": "触发入口"
+    },
+    {
       "id": "preprocessor",
       "type": "Script_Node",
-      "label": "文件处理+提示词构建",
+      "label": "扫描 PDF/源码并构建提示词",
       "config": {
+        "script": "agrc://scripts/preprocess.py",
         "script_trust_level": "developer",
-        "script": "from pathlib import Path; p = Path(context.get('_bundle_path')) / 'scripts/processor.py'; code = p.read_text(encoding='utf-8'); exec(code); _result = build_prompt()"
+        "timeout": 60
       }
     },
     {
       "id": "llm_task",
       "type": "LLM_Task",
-      "label": "AI代码生成",
+      "label": "AI 代码生成",
       "config": {
         "provider": "deepseek",
-        "model": "deepseek-v4-flash",
+        "model": "deepseek-chat",
         "system_prompt": "agrc://prompts/system.pt",
-        "temperature": 0.3
+        "temperature": 0.3,
+        "stream": true
       }
     },
     {
       "id": "saver",
       "type": "Script_Node",
-      "label": "解析响应+保存文件",
+      "label": "解析代码块并写入磁盘",
       "config": {
+        "script": "agrc://scripts/save_output.py",
         "script_trust_level": "developer",
-        "script": "from pathlib import Path; p = Path(context.get('_bundle_path')) / 'scripts/processor.py'; code = p.read_text(encoding='utf-8'); exec(code); resp = _inputs.get('content', ''); print('[euchea] AI响应预览:', resp[:500] if resp else '(空)'); saved = parse_response_and_save(resp); _result = {'success': True, 'saved_count': len(saved), 'files': saved}"
+        "timeout": 30
       }
     },
     {
-      "id": "log_1",
-      "type": "Log",
-      "label": "输出日志"
+      "id": "display",
+      "type": "Display",
+      "label": "生成结果展示",
+      "config": {
+        "view": "chat",
+        "mode": "replace",
+        "collect_errors": true
+      }
     }
   ],
   "edges": [
     {
       "source": "hotkey_listener",
-      "target": "trigger_1"
+      "target": "trigger"
     },
     {
-      "source": "trigger_1",
+      "source": "trigger",
       "target": "preprocessor"
     },
     {
@@ -68,13 +76,25 @@
       "source": "llm_task",
       "sourcePort": "message.content",
       "target": "saver",
-      "targetPort": "content"
+      "targetPort": "input"
     },
     {
       "source": "saver",
       "sourcePort": "result",
-      "target": "log_1",
+      "target": "display",
       "targetPort": "data"
+    },
+    {
+      "source": "llm_task",
+      "sourcePort": "message.reasoning",
+      "target": "display",
+      "targetPort": "reasoning"
+    },
+    {
+      "source": "llm_task",
+      "sourcePort": "response",
+      "target": "display",
+      "targetPort": "usage"
     }
   ]
 }

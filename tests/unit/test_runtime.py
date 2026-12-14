@@ -20,7 +20,8 @@ async def test_agent_runtime_open_loads_manifest_and_executes(tmp_path):
     manifest = {
         "name": "demo",
         "version": "1.0.0",
-        "permissions": {"prompts": "r--", "scripts": "---", "autonomy_level": "level_1"},
+        "permissions": {"prompts": "r--", "scripts": "---"},
+        "security": {"autonomy_level": "level_1"},
     }
     flow = {
         "version": "1.0.0",

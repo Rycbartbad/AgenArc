@@ -26,10 +26,9 @@ function xf() {
 }
 
 function estimateNodeHeight(n) {
-  const hasSub = normalizeType(n.type) === 'SubGraph' || normalizeType(n.type) === 'Destructure';
   const inpN = inpPorts(n).length;
   const outPs = outPorts(n).length;
-  return (hasSub ? 68 : 54) + Math.max(inpN + outPs, 1) * 26;
+  return 54 + Math.max(inpN + outPs, 1) * 26;
 }
 
 function findPortElement(nodeId, port, isIn) {
@@ -37,7 +36,10 @@ function findPortElement(nodeId, port, isIn) {
   const nid = CSS.escape(nodeId);
   if (isIn) {
     const p = CSS.escape(port);
-    return document.querySelector(`#nc [data-nid="${nid}"][data-port="${p}"][data-dir="in"]`);
+    return (
+      document.querySelector(`#nc .port[data-nid="${nid}"][data-port="${p}"][data-dir="in"]`) ||
+      document.querySelector(`#nc .port[data-nid="${nid}"][data-dir="in"]`)
+    );
   }
   const candidates = [port];
   if (port.includes('.')) {
@@ -47,7 +49,7 @@ function findPortElement(nodeId, port, isIn) {
   for (const cand of candidates) {
     const p = CSS.escape(cand);
     const hit = document.querySelector(
-      `#nc [data-nid="${nid}"][data-port="${p}"][data-dir="out"], #nc [data-nid="${nid}"][data-port="${p}"][data-dir="exec-out"]`
+      `#nc .port[data-nid="${nid}"][data-port="${p}"][data-dir="out"], #nc .port[data-nid="${nid}"][data-port="${p}"][data-dir="exec-out"]`
     );
     if (hit) return hit;
   }
@@ -69,10 +71,12 @@ function portCenter(node, port, isIn) {
   if (el && ca) {
     const r = el.getBoundingClientRect();
     const cr = ca.getBoundingClientRect();
-    return {
-      x: (r.left + r.width / 2 - cr.left - S.panX) / S.zoom,
-      y: (r.top + r.height / 2 - cr.top - S.panY) / S.zoom,
-    };
+    if (r.width > 0 && cr.width > 0) {
+      return {
+        x: (r.left + r.width / 2 - cr.left - S.panX) / S.zoom,
+        y: (r.top + r.height / 2 - cr.top - S.panY) / S.zoom,
+      };
+    }
   }
   return { x: isIn ? node.x : node.x + 250, y: fallbackPortY(node, port, isIn) };
 }
@@ -83,7 +87,9 @@ function headerCenterY(node) {
   if (hdr && ca) {
     const r = hdr.getBoundingClientRect();
     const cr = ca.getBoundingClientRect();
-    return (r.top + r.height / 2 - cr.top - S.panY) / S.zoom;
+    if (r.height > 0 && cr.height > 0) {
+      return (r.top + r.height / 2 - cr.top - S.panY) / S.zoom;
+    }
   }
   return node.y + 22;
 }
@@ -111,26 +117,48 @@ function edgeEndpoints(e) {
   return { isControl, src, tgt, cp: Math.max(Math.abs(tgt.x - src.x) * 0.45, 50) };
 }
 
+function _smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function edgeBezier(ep, e) {
-  const { src, tgt, cp } = ep;
-  if (tgt.x <= src.x + 15) {
-    const span = Math.max(0, src.x - tgt.x);
-    const lift = Math.min(260, 105 + span * 0.14);
-    const tgtNode = e && e.t ? $(e.t) : null;
-    const goBelow = (tgtNode && normalizeType(tgtNode.type) === 'Trigger') || src.y > tgt.y + 30;
-    const dir = goBelow ? 1 : -1;
-    return {
-      src,
-      tgt,
-      c1: { x: src.x + 75, y: src.y + dir * lift },
-      c2: { x: tgt.x - 75, y: tgt.y + dir * lift },
-    };
+  const { src, tgt } = ep;
+  const dx = tgt.x - src.x;
+  const dy = tgt.y - src.y;
+
+  // Keep hx <= 0.48 * dx on forward edges so short gaps never overshoot into a Z-fold,
+  // while blending smoothly to 32px at dx = 0 for continuous 360-degree transitions.
+  const hx = dx >= 0
+    ? Math.min(180, Math.max(dx * 0.48, _smoothstep(32, 0, dx) * 32))
+    : Math.min(160, 32 + Math.abs(dx) * 0.22);
+
+  // Smoothly ramp vertical clearance arch for all backward edges (dx < 40) so return curves
+  // always clear both source and target node bodies without ever cutting behind them.
+  const backT = _smoothstep(40, -80, dx);
+  const span = Math.max(0, -dx);
+  const archMag = Math.min(310, 250 + span * 0.05);
+  const tgtNode = e && e.t ? $(e.t) : null;
+  let archSign;
+  if (tgtNode && normalizeType(tgtNode.type) === 'Trigger') {
+    archSign = 1;
+  } else if (src.y > tgt.y + 90) {
+    archSign = 1;
+  } else if (src.y < tgt.y - 90) {
+    archSign = -1;
+  } else {
+    archSign = (e && e._archSign) ? e._archSign : -1;
   }
+  if (e) e._archSign = archSign;
+  const archY = archSign < 0
+    ? Math.min(src.y, tgt.y) - archMag
+    : Math.max(src.y, tgt.y) + archMag;
+
   return {
     src,
     tgt,
-    c1: { x: src.x + cp, y: src.y },
-    c2: { x: tgt.x - cp, y: tgt.y },
+    c1: { x: src.x + hx, y: src.y + (archY - src.y) * backT },
+    c2: { x: tgt.x - hx, y: tgt.y + (archY - tgt.y) * backT },
   };
 }
 
@@ -157,6 +185,13 @@ function drawE() {
   const eg = getEG();
   if (!eg) return;
   eg.innerHTML = '';
+  // Precompute group membership & focus states to dim edges inside unfocused groups
+  const groupInfos = (S.groups || []).map((g) => {
+    const members = getGroupMemberSet(g);
+    const focused = isGroupFocused(g, members);
+    return { g, members, focused };
+  });
+
   S.edges.forEach((e, idx) => {
     const ep = edgeEndpoints(e);
     if (!ep) return;
@@ -167,6 +202,17 @@ function drawE() {
     let cls = 'edge ' + (isControl ? 'control-flow' : 'active');
     if (idx === S.selEdge) cls += ' selected';
     if (S.isRunning) cls += ' animating';
+    if (idx !== S.selEdge && idx !== S.hoverEdge && !S.isRunning && groupInfos.length) {
+      let inAnyGroup = false;
+      let inFocusedGroup = false;
+      for (const gi of groupInfos) {
+        if (gi.members.has(e.s) && gi.members.has(e.t)) {
+          inAnyGroup = true;
+          if (gi.focused) { inFocusedGroup = true; break; }
+        }
+      }
+      if (inAnyGroup && !inFocusedGroup) cls += ' in-group-dim';
+    }
     p.setAttribute('class', cls);
     p.setAttribute('marker-end', isControl ? 'url(#ao)' : 'url(#aa)');
     p.setAttribute('data-idx', String(idx));
@@ -180,10 +226,249 @@ function drawE() {
   });
 }
 
+const GROUP_COLORS = ['blue', 'purple', 'green', 'orange', 'cyan'];
+
+function getGroupMemberSet(g) {
+  const set = new Set(Array.isArray(g.nodeIds) ? g.nodeIds : []);
+  S.nodes.forEach((n) => {
+    const cx = n.x + 125;
+    const cy = n.y + estimateNodeHeight(n) / 2;
+    if (cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h) {
+      set.add(n.id);
+    }
+  });
+  return set;
+}
+
+function isGroupFocused(g, memberSet) {
+  if (!g) return false;
+  const members = memberSet || getGroupMemberSet(g);
+  if (S.focusedGroupId === g.id) return true;
+  if (S.selId && members.has(S.selId)) return true;
+  if (S.selectedIds && S.selectedIds.size) {
+    for (const id of S.selectedIds) {
+      if (members.has(id)) return true;
+    }
+  }
+  if (S.selEdge >= 0 && S.edges[S.selEdge]) {
+    const se = S.edges[S.selEdge];
+    if (members.has(se.s) && members.has(se.t)) return true;
+  }
+  return false;
+}
+
+function updateMultiSelBar() {
+  const bar = document.getElementById('multiSelBar');
+  if (!bar) return;
+  const count = S.selectedIds ? S.selectedIds.size : 0;
+  if (count >= 2) {
+    bar.innerHTML = `<span>${count} selected</span>
+      <button type="button" class="btn btn-primary btn-sm" style="padding:4px 12px;" onclick="createGroupFromSelection()"><i class="fas fa-object-group"></i> Group</button>
+      <button type="button" class="btn btn-icon" style="width:24px;height:24px;" title="Clear" onclick="clearMultiSelection()"><i class="fas fa-times" style="font-size:11px;"></i></button>`;
+    bar.classList.add('open');
+  } else {
+    bar.classList.remove('open');
+  }
+}
+
+function clearMultiSelection() {
+  if (S.selectedIds) S.selectedIds.clear();
+  updateMultiSelBar();
+  render();
+}
+
+function createGroupFromSelection() {
+  const ids = [...(S.selectedIds || [])].filter((id) => $(id));
+  if (ids.length < 2) { toast('Select 2+ nodes (Shift+Drag)', 'warn'); return; }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  ids.forEach((id) => {
+    const n = $(id);
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + 250);
+    maxY = Math.max(maxY, n.y + estimateNodeHeight(n));
+  });
+  const padX = 28, padTop = 48, padBot = 24;
+  if (!Array.isArray(S.groups)) S.groups = [];
+  const idx = S.groups.length + 1;
+  const grp = {
+    id: `grp_${Date.now()}`,
+    title: `Group ${idx}`,
+    color: GROUP_COLORS[(idx - 1) % GROUP_COLORS.length],
+    x: Math.round(minX - padX),
+    y: Math.round(minY - padTop),
+    w: Math.round(maxX - minX + padX * 2),
+    h: Math.round(maxY - minY + padTop + padBot),
+    nodeIds: ids,
+  };
+  S.groups.push(grp);
+  S.selectedIds.clear();
+  updateMultiSelBar();
+  render();
+  saveGraph();
+  toast(`Grouped ${ids.length} nodes`, 'success');
+}
+
+function deleteGroup(gid) {
+  S.groups = (S.groups || []).filter((g) => g.id !== gid);
+  render();
+  saveGraph();
+}
+
+function cycleGroupColor(gid) {
+  const g = (S.groups || []).find((x) => x.id === gid);
+  if (!g) return;
+  const i = GROUP_COLORS.indexOf(g.color || 'blue');
+  g.color = GROUP_COLORS[(i + 1) % GROUP_COLORS.length];
+  render();
+  saveGraph();
+}
+
+function startGroupRename(gid, spanEl) {
+  const g = (S.groups || []).find((x) => x.id === gid);
+  if (!g || !spanEl) return;
+  const inp = document.createElement('input');
+  inp.className = 'node-group-title-inp';
+  inp.value = g.title || 'Group';
+  spanEl.replaceWith(inp);
+  inp.focus();
+  inp.select();
+  const commit = () => {
+    g.title = inp.value.trim() || 'Group';
+    render();
+    saveGraph();
+  };
+  inp.addEventListener('blur', commit);
+  inp.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }
+    if (ev.key === 'Escape') { inp.value = g.title; inp.blur(); }
+  });
+}
+
+function startGroupDrag(e, gid) {
+  if (e.button !== 0 || e.target.closest('button') || e.target.tagName === 'INPUT') return;
+  const g = (S.groups || []).find((x) => x.id === gid);
+  if (!g) return;
+  e.stopPropagation();
+  e.preventDefault();
+  S.focusedGroupId = gid;
+  S.selId = null;
+  S.selEdge = -1;
+  document.querySelectorAll('#nc .node-group').forEach((el) => {
+    el.classList.toggle('focused', el.dataset.gid === gid);
+  });
+  drawE();
+  pushHist();
+  const startCp = cPos(e);
+  const origGx = g.x, origGy = g.y;
+  // Move all nodes whose center is inside the group frame
+  const members = S.nodes.filter((n) => {
+    const cx = n.x + 125;
+    const cy = n.y + estimateNodeHeight(n) / 2;
+    return cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h;
+  });
+  g.nodeIds = members.map((n) => n.id);
+  const origPos = new Map(members.map((n) => [n.id, { x: n.x, y: n.y }]));
+
+  const onMove = (ev) => {
+    const cp = cPos(ev);
+    const dx = snapCoord(cp.x - startCp.x);
+    const dy = snapCoord(cp.y - startCp.y);
+    g.x = origGx + dx;
+    g.y = origGy + dy;
+    const gEl = document.querySelector(`#nc .node-group[data-gid="${CSS.escape(gid)}"]`);
+    if (gEl) { gEl.style.left = `${g.x}px`; gEl.style.top = `${g.y}px`; }
+    members.forEach((n) => {
+      const op = origPos.get(n.id);
+      n.x = op.x + dx;
+      n.y = op.y + dy;
+      const nEl = document.querySelector(`#nc .node-header[data-nid="${CSS.escape(n.id)}"]`)?.closest('.node');
+      if (nEl) { nEl.style.left = `${n.x}px`; nEl.style.top = `${n.y}px`; }
+    });
+    drawE();
+    xf();
+  };
+  const onUp = () => {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    saveGraph();
+  };
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+}
+
+function startGroupResize(e, gid) {
+  if (e.button !== 0) return;
+  const g = (S.groups || []).find((x) => x.id === gid);
+  if (!g) return;
+  e.stopPropagation();
+  e.preventDefault();
+  const startCp = cPos(e);
+  const origW = g.w, origH = g.h;
+  const onMove = (ev) => {
+    const cp = cPos(ev);
+    g.w = Math.max(200, Math.round(origW + (cp.x - startCp.x)));
+    g.h = Math.max(120, Math.round(origH + (cp.y - startCp.y)));
+    const gEl = document.querySelector(`#nc .node-group[data-gid="${CSS.escape(gid)}"]`);
+    if (gEl) { gEl.style.width = `${g.w}px`; gEl.style.height = `${g.h}px`; }
+  };
+  const onUp = () => {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    // Refresh member nodeIds
+    g.nodeIds = S.nodes.filter((n) => {
+      const cx = n.x + 125, cy = n.y + estimateNodeHeight(n) / 2;
+      return cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h;
+    }).map((n) => n.id);
+    saveGraph();
+  };
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+}
+
+function renderGroupsLayer(nc) {
+  (S.groups || []).forEach((g) => {
+    const el = document.createElement('div');
+    el.className = 'node-group' + (isGroupFocused(g) ? ' focused' : '');
+    el.dataset.gid = g.id;
+    el.style.left = `${g.x}px`;
+    el.style.top = `${g.y}px`;
+    el.style.width = `${g.w}px`;
+    el.style.height = `${g.h}px`;
+    el.style.setProperty('--grp-clr', `var(--${g.color || 'blue'})`);
+    el.innerHTML = `
+      <div class="node-group-hdr">
+        <span class="node-group-title" title="Double-click to rename">${esc(g.title || 'Group')}</span>
+        <div class="node-group-actions">
+          <button type="button" class="node-group-dot" title="Color"></button>
+          <button type="button" class="node-group-del" title="Ungroup"><i class="fas fa-times"></i></button>
+        </div>
+      </div>
+      <div class="node-group-resize" title="Resize"></div>`;
+    const hdr = el.querySelector('.node-group-hdr');
+    hdr.addEventListener('mousedown', (ev) => startGroupDrag(ev, g.id));
+    el.querySelector('.node-group-title').addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+      startGroupRename(g.id, ev.currentTarget);
+    });
+    el.querySelector('.node-group-dot').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      cycleGroupColor(g.id);
+    });
+    el.querySelector('.node-group-del').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      deleteGroup(g.id);
+    });
+    el.querySelector('.node-group-resize').addEventListener('mousedown', (ev) => startGroupResize(ev, g.id));
+    nc.appendChild(el);
+  });
+}
+
 function render() {
   const nc = getNC();
   if (!nc) return;
   nc.innerHTML = '';
+  renderGroupsLayer(nc);
   S.nodes.forEach((n) => {
     const d = T(n.type);
     const isVisual = !!d.visualOnly;
@@ -191,6 +476,7 @@ function render() {
     const el = document.createElement('div');
     let cls = 'node';
     if (n.id === S.selId) cls += ' active';
+    if (S.selectedIds && S.selectedIds.has(n.id)) cls += ' multi-selected';
     if (st === 'running') cls += ' executing';
     else if (st === 'failed') cls += ' status-failed';
     else if (st === 'skipped') cls += ' status-skipped';
@@ -213,24 +499,18 @@ function render() {
             .map((p) => {
               const canUnpack = getPortSubfields(n, p).length > 0;
               const title = `Out: ${p}${canUnpack ? ' (drag to empty canvas to destructure)' : ''}`;
-              return `<div class="port-row port-row-out"><span style="margin-right:4px;color:var(--text-focus);">${esc(p)}</span><div class="port port-out" data-nid="${escAttr(n.id)}" data-port="${escAttr(p)}" data-dir="out" title="${escAttr(title)}"></div></div>`;
+              const lblHtml = canUnpack
+                ? `<span class="port-unpack-pill" data-nid="${escAttr(n.id)}" data-port="${escAttr(p)}" data-dir="out" title="${escAttr(title)}">${esc(p)}</span>`
+                : `<span style="margin-right:4px;color:var(--text-focus);">${esc(p)}</span>`;
+              return `<div class="port-row port-row-out">${lblHtml}<div class="port port-out${canUnpack ? ' port-unpackable' : ''}" data-nid="${escAttr(n.id)}" data-port="${escAttr(p)}" data-dir="out" title="${escAttr(title)}"></div></div>`;
             })
             .join('')
         : ops
             .map(
               (p) =>
-                `<div class="port-row port-row-out"><span style="margin-right:4px;color:var(--orange);font-family:var(--font-mono);font-size:9px;">[${esc(p)}]</span><div class="port port-out port-branch" data-nid="${escAttr(n.id)}" data-port="${escAttr(p)}" data-dir="exec-out" title="Branch: ${escAttr(p)}"></div></div>`
+                `<div class="port-row port-row-out"><span class="port-branch-lbl">${esc(p)}</span><div class="port port-out port-branch" data-nid="${escAttr(n.id)}" data-port="${escAttr(p)}" data-dir="exec-out" title="Branch: ${escAttr(p)}"></div></div>`
             )
             .join(''));
-
-    let subLabel = '';
-    if (n.type === 'SubGraph' && n.config && n.config.bundle) {
-      subLabel = `<div class="node-sub-label">${esc(n.config.bundle)}</div>`;
-    } else if (normalizeType(n.type) === 'Destructure') {
-      const origin = resolveDestructureSource(n.id);
-      const fromText = origin ? `${origin.nodeId}.${origin.portPath}` : (n.config && n.config.sourcePort ? `${n.config.sourcePort} (unlinked)` : 'unlinked');
-      subLabel = `<div class="node-sub-label">${esc(fromText)}</div>`;
-    }
 
     el.innerHTML = `<div class="node-header" data-nid="${escAttr(n.id)}">
       ${isVisual ? '' : `<div class="port exec-port exec-in-place" data-nid="${escAttr(n.id)}" data-port="__exec__" data-dir="exec-in" title="Control In"></div>`}
@@ -239,7 +519,6 @@ function render() {
           <span class="node-icon-badge" style="color:${d.cl};background:color-mix(in srgb, ${d.cl} 16%, transparent);"><i class="${d.ic}"></i></span>
           <span class="truncate">${esc(n.label || n.id)}</span>
         </div>
-        ${subLabel}
       </div>
       <div class="node-header-right">
         ${isVisual ? '' : `<span class="node-status-dot ${st}"></span>`}
@@ -256,7 +535,7 @@ function render() {
       sel(n.id);
       showContextMenu(ev.clientX, ev.clientY, n.id);
     });
-    el.querySelectorAll('.port').forEach((p) => p.addEventListener('mousedown', onPort));
+    el.querySelectorAll('.port, .port-unpack-pill').forEach((p) => p.addEventListener('mousedown', onPort));
   });
 
   xf();
@@ -268,9 +547,17 @@ function render() {
 function sel(id) {
   S.selId = id;
   S.selEdge = -1;
+  S.focusedGroupId = null;
   document.querySelectorAll('#nc .node').forEach((el) => {
     el.classList.toggle('active', el.querySelector('.node-header')?.dataset.nid === id);
   });
+  if (S.groups && S.groups.length) {
+    document.querySelectorAll('#nc .node-group').forEach((el) => {
+      const g = S.groups.find((gr) => gr.id === el.dataset.gid);
+      el.classList.toggle('focused', !!(g && isGroupFocused(g)));
+    });
+    drawE();
+  }
   if (typeof updIns === 'function') updIns();
 }
 
@@ -287,10 +574,12 @@ function layoutNodesTopological(rawNodes, rawEdges) {
   const nodeMap = {};
   const rawAdj = {};
   const inEdgesOf = {};
+  const outEdgesOf = {};
   rawNodes.forEach((n) => {
     nodeMap[n.id] = n;
     rawAdj[n.id] = [];
     inEdgesOf[n.id] = [];
+    outEdgesOf[n.id] = [];
   });
 
   rawEdges.forEach((e) => {
@@ -301,18 +590,22 @@ function layoutNodesTopological(rawNodes, rawEdges) {
     if (src && tgt && src !== tgt && tgtNode && normalizeType(tgtNode.type) !== 'Trigger') {
       if (rawAdj[src] && !rawAdj[src].includes(tgt)) rawAdj[src].push(tgt);
       inEdgesOf[tgt].push({ src, sp });
+      outEdgesOf[src].push({ tgt, sp });
     }
   });
 
-  // 3-color DFS from Triggers / zero-indegree sources to identify cycle back-edges.
+  // 1. 3-color DFS from Triggers / zero-indegree sources to identify cycle back-edges.
   const color = {};
   rawNodes.forEach((n) => { color[n.id] = 0; });
   const backEdges = new Set();
+  const backTargetsOf = {};
   const dfsVisit = (u) => {
     color[u] = 1;
     (rawAdj[u] || []).forEach((v) => {
       if (color[v] === 1) {
         backEdges.add(`${u}\t${v}`);
+        if (!backTargetsOf[u]) backTargetsOf[u] = [];
+        if (!backTargetsOf[u].includes(v)) backTargetsOf[u].push(v);
       } else if (color[v] === 0) {
         dfsVisit(v);
       }
@@ -332,7 +625,7 @@ function layoutNodesTopological(rawNodes, rawEdges) {
     if (color[n.id] === 0) dfsVisit(n.id);
   });
 
-  // Build cycle-free DAG adjacency and compute longest-path topological layers.
+  // 2. Build cycle-free DAG adjacency and compute longest-path topological layers.
   const adj = {};
   const indeg = {};
   const prevParents = {};
@@ -364,59 +657,141 @@ function layoutNodesTopological(rawNodes, rawEdges) {
     });
   }
 
-  const maxL = Math.max(...rawNodes.map((n) => layerOf[n.id] || 0), 0);
-  const layers = [];
-  for (let i = 0; i <= maxL; i++) layers.push([]);
-  rawNodes.forEach((n) => layers[layerOf[n.id] || 0].push(n));
-
-  // Order rows inside each layer using adjacent parent rank + parent source-port order.
-  const rankMap = {};
-  const parentAnchor = (nid, curLayer) => {
-    const ps = (prevParents[nid] || []).filter((p) => rankMap[p] !== undefined);
-    if (!ps.length) return 0;
-    let totalWeight = 0;
-    let weightedSum = 0;
-    ps.forEach((pid) => {
-      const pNode = nodeMap[pid];
-      const pOuts = pNode ? outPorts(pNode) : [];
-      const matchingEdge = (inEdgesOf[nid] || []).find((ed) => ed.src === pid && ed.sp);
-      const portIdx = matchingEdge ? pOuts.indexOf(matchingEdge.sp) : -1;
-      const isDirectParent = layerOf[pid] === curLayer - 1;
-      const w = isDirectParent ? 4 : 1;
-      const portBias = portIdx >= 0 ? (portIdx / Math.max(pOuts.length, 1)) * 0.6 : 0;
-      weightedSum += w * (rankMap[pid] + portBias);
-      totalWeight += w;
-    });
-    return weightedSum / totalWeight;
-  };
-  for (let li = 0; li < layers.length; li++) {
-    if (li > 0) {
-      layers[li].sort((a, b) => parentAnchor(a.id, li) - parentAnchor(b.id, li));
+  // Helper: forward reachable set in DAG
+  const reachableFrom = (startId) => {
+    const vis = new Set();
+    const st = [startId];
+    while (st.length) {
+      const cur = st.pop();
+      if (vis.has(cur)) continue;
+      vis.add(cur);
+      (adj[cur] || []).forEach((nxt) => { if (!vis.has(nxt)) st.push(nxt); });
     }
-    layers[li].forEach((n, idx) => { rankMap[n.id] = idx; });
-  }
+    return vis;
+  };
 
-  const gapX = 330;
-  const gapY = 52;
-  const startX = 40;
-  const ca = getCA();
-  const canvH = (ca && ca.clientHeight) || window.innerHeight || 620;
-  const term = document.getElementById('term');
-  const termH = term && !term.classList.contains('collapsed') ? term.offsetHeight + 24 : 50;
-  const avail = Math.max(canvH - termH, 240);
+  // 3. Semantic lane assignment:
+  //    lane =  0 : Main spine (straight-through default path)
+  //    lane = -1 : Loop-return nodes (branches whose forward path terminates in a cycle back-edge)
+  //    lane = +1 : Detour / secondary Router branches (e.g. conditional SubGraph branches)
+  const laneOf = {};
+  rawNodes.forEach((n) => { laneOf[n.id] = 0; });
 
-  const positions = {};
-  layers.forEach((layer, li) => {
-    const colH = layer.reduce((s, n) => s + estimateNodeHeight(n) + gapY, 0) - gapY;
-    let y = Math.max(64, (avail - colH) / 2);
-    layer.forEach((n) => {
-      positions[n.id] = { x: startX + li * gapX, y: Math.round(y) };
-      y += estimateNodeHeight(n) + gapY;
+  // 3a. Detect pure loop-return nodes (no DAG children, has a cycle back-edge, not on main spine)
+  const loopReturnNodes = new Set();
+  rawNodes.forEach((n) => {
+    const hasDagOut = (adj[n.id] || []).length > 0;
+    const hasBack = (backTargetsOf[n.id] || []).length > 0;
+    if (!hasDagOut && hasBack) {
+      loopReturnNodes.add(n.id);
+      laneOf[n.id] = -1;
+    }
+  });
+
+  // 3b. Detect Router non-default detour/side branches and push them to lower lane (+1, +2, ...)
+  rawNodes.forEach((n) => {
+    if (normalizeType(n.type) !== 'Router') return;
+    const defaultPort = (n.config && n.config.default) ? String(n.config.default) : '';
+    const outs = (outEdgesOf[n.id] || []).filter((e) => !backEdges.has(`${n.id}\t${e.tgt}`));
+    if (outs.length < 2) return;
+
+    // Identify default branch reachable set (stays on main spine lane 0)
+    const defaultEdge = outs.find((e) => e.sp && e.sp === defaultPort) || outs[outs.length - 1];
+    const defaultReach = defaultEdge ? reachableFrom(defaultEdge.tgt) : new Set();
+
+    let sideIdx = 1;
+    outs.forEach((e) => {
+      if (defaultEdge && e.tgt === defaultEdge.tgt) return;
+      if (loopReturnNodes.has(e.tgt)) return;
+      const branchReach = reachableFrom(e.tgt);
+      // Only nodes exclusive to this non-default branch (not on default main spine) move to side lane
+      let movedAny = false;
+      branchReach.forEach((nid) => {
+        if (!defaultReach.has(nid) && !loopReturnNodes.has(nid)) {
+          laneOf[nid] = Math.max(laneOf[nid] || 0, sideIdx);
+          movedAny = true;
+        }
+      });
+      if (movedAny) sideIdx++;
     });
   });
+
+  // 3c. Reposition loop-return nodes horizontally between their back-edge target and parent Router
+  //     so feedback loops form a compact top arch instead of overhanging on the far right.
+  const customColOf = {};
+  loopReturnNodes.forEach((nid) => {
+    const bTargets = backTargetsOf[nid] || [];
+    const parents = prevParents[nid] || [];
+    if (bTargets.length && parents.length) {
+      const minTargetCol = Math.min(...bTargets.map((t) => layerOf[t] || 0));
+      const maxParentCol = Math.max(...parents.map((p) => layerOf[p] || 0));
+      if (maxParentCol > minTargetCol + 1) {
+        customColOf[nid] = (minTargetCol + maxParentCol) / 2;
+      }
+    }
+  });
+
+  // 4. Compute X/Y coordinates per (lane, col) with guaranteed non-overlapping vertical bands.
+  const gapX = 295;
+  const gapY = 48;
+  const laneGapY = 120;
+  const startX = 48;
+
+  // Group nodes by lane to compute each lane's vertical band height cleanly
+  const laneGroups = {};
+  rawNodes.forEach((n) => {
+    const ln = laneOf[n.id] || 0;
+    if (!laneGroups[ln]) laneGroups[ln] = [];
+    laneGroups[ln].push(n);
+  });
+
+  // Within each lane, group by rounded column so multiple nodes in the same (lane, col) stack cleanly
+  const colSlotsByLane = {};
+  const laneBandHeight = {};
+  const sortedLanes = Object.keys(laneGroups).map(Number).sort((a, b) => a - b);
+
+  sortedLanes.forEach((ln) => {
+    const byCol = {};
+    laneGroups[ln].forEach((n) => {
+      const col = customColOf[n.id] !== undefined ? customColOf[n.id] : (layerOf[n.id] || 0);
+      const colKey = String(Math.round(col * 2) / 2);
+      if (!byCol[colKey]) byCol[colKey] = { col, nodes: [] };
+      byCol[colKey].nodes.push(n);
+    });
+    colSlotsByLane[ln] = byCol;
+    let maxColH = 120;
+    Object.values(byCol).forEach(({ nodes }) => {
+      const h = nodes.reduce((s, n) => s + estimateNodeHeight(n) + gapY, 0) - gapY;
+      if (h > maxColH) maxColH = h;
+    });
+    laneBandHeight[ln] = maxColH;
+  });
+
+  // Stack lanes top-to-bottom (e.g., lane -1 above lane 0, lane +1 below lane 0), vertically centered
+  const totalH = sortedLanes.reduce((s, ln) => s + laneBandHeight[ln] + laneGapY, 0) - laneGapY;
+  const ca = getCA();
+  const canvH = (ca && ca.clientHeight) || window.innerHeight || 680;
+  let curLaneTop = Math.max(72, Math.round((canvH - totalH) / 2));
+
+  const positions = {};
+  sortedLanes.forEach((ln) => {
+    const bandH = laneBandHeight[ln];
+    Object.values(colSlotsByLane[ln]).forEach(({ col, nodes }) => {
+      const stackH = nodes.reduce((s, n) => s + estimateNodeHeight(n) + gapY, 0) - gapY;
+      let y = nodes.length === 1 ? curLaneTop : curLaneTop + Math.round((bandH - stackH) / 2);
+      nodes.forEach((n) => {
+        positions[n.id] = {
+          x: Math.round(startX + col * gapX),
+          y: Math.round(y),
+        };
+        y += estimateNodeHeight(n) + gapY;
+      });
+    });
+    curLaneTop += bandH + laneGapY;
+  });
+
   return positions;
 }
-
 function autoLayout() {
   if (!S.nodes.length) return;
   pushHist();
@@ -443,6 +818,11 @@ function fitView() {
     return;
   }
   const rect = ca.getBoundingClientRect();
+  if (rect.width < 40 || rect.height < 40) {
+    S._needsFitOnShow = true;
+    return;
+  }
+  S._needsFitOnShow = false;
   const term = document.getElementById('term');
   const termH = term && !term.classList.contains('collapsed') ? term.offsetHeight + 22 : 52;
   const usableW = Math.max(rect.width - 96, 200);
@@ -517,8 +897,12 @@ function getMinimapTransform(canvasEl) {
     });
     minX -= 120; minY -= 80; maxX += 120; maxY += 80;
   }
-  const scale = Math.min((w - 12) / Math.max(maxX - minX, 1), (h - 12) / Math.max(maxY - minY, 1));
-  return { minX, minY, scale, padX: 6, padY: 6 };
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, 1);
+  const scale = Math.min((w - 16) / spanX, (h - 16) / spanY);
+  const padX = (w - spanX * scale) / 2;
+  const padY = (h - spanY * scale) / 2;
+  return { minX, minY, scale, padX, padY };
 }
 
 function renderMinimap() {
@@ -586,12 +970,33 @@ function onHead(e) {
   e.preventDefault();
   const n = $(id);
   if (!n) return;
+  if (e.shiftKey) {
+    if (!S.selectedIds) S.selectedIds = new Set();
+    if (S.selId && !S.selectedIds.size) S.selectedIds.add(S.selId);
+    if (S.selectedIds.has(id)) S.selectedIds.delete(id);
+    else S.selectedIds.add(id);
+    updateMultiSelBar();
+    render();
+    return;
+  }
   pushHist();
-  sel(id);
+  if (!S.selectedIds || !S.selectedIds.has(id)) {
+    if (S.selectedIds) S.selectedIds.clear();
+    updateMultiSelBar();
+    sel(id);
+  }
   S.dragId = id;
   const cp = cPos(e);
   S.dOffX = cp.x - n.x;
   S.dOffY = cp.y - n.y;
+  const dragGroupIds = (S.selectedIds && S.selectedIds.size > 1 && S.selectedIds.has(id))
+    ? [...S.selectedIds]
+    : [id];
+  S._dragOrigins = new Map(dragGroupIds.map((nid) => {
+    const nd = $(nid);
+    return [nid, nd ? { x: nd.x, y: nd.y } : { x: 0, y: 0 }];
+  }));
+  S._dragLeadOrig = { x: n.x, y: n.y };
   document.addEventListener('mousemove', onDrag);
   document.addEventListener('mouseup', onDragEnd);
 }
@@ -601,12 +1006,24 @@ function onDrag(e) {
   const n = $(S.dragId);
   if (!n) return;
   const cp = cPos(e);
-  n.x = snapCoord(cp.x - S.dOffX);
-  n.y = snapCoord(cp.y - S.dOffY);
-  const el = document.querySelector(`#nc .node-header[data-nid="${CSS.escape(S.dragId)}"]`)?.closest('.node');
-  if (el) {
-    el.style.left = `${n.x}px`;
-    el.style.top = `${n.y}px`;
+  const newX = snapCoord(cp.x - S.dOffX);
+  const newY = snapCoord(cp.y - S.dOffY);
+  const dx = newX - (S._dragLeadOrig ? S._dragLeadOrig.x : n.x);
+  const dy = newY - (S._dragLeadOrig ? S._dragLeadOrig.y : n.y);
+  if (S._dragOrigins && S._dragOrigins.size > 1) {
+    S._dragOrigins.forEach((orig, nid) => {
+      const nd = $(nid);
+      if (!nd) return;
+      nd.x = orig.x + dx;
+      nd.y = orig.y + dy;
+      const el = document.querySelector(`#nc .node-header[data-nid="${CSS.escape(nid)}"]`)?.closest('.node');
+      if (el) { el.style.left = `${nd.x}px`; el.style.top = `${nd.y}px`; }
+    });
+  } else {
+    n.x = newX;
+    n.y = newY;
+    const el = document.querySelector(`#nc .node-header[data-nid="${CSS.escape(S.dragId)}"]`)?.closest('.node');
+    if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
   }
   drawE();
   xf();
@@ -646,8 +1063,8 @@ function createDataEdge(srcId, srcPort, tgtId, tgtPort) {
         sourcePort: srcPort,
         fields: subs.map((sf) => sf.name),
       };
-      if (!tgtNode.label || tgtNode.label.startsWith('解构 ') || tgtNode.label === 'Destructure') {
-        tgtNode.label = `解构 ${srcPort}`;
+      if (!tgtNode.label || tgtNode.label.startsWith('Destructure ') || tgtNode.label.startsWith('解构 ') || tgtNode.label === 'Destructure') {
+        tgtNode.label = `Destructure ${srcPort}`;
       }
     } else if (tgtNode.config) {
       tgtNode.config.sourcePort = srcPort;
@@ -662,6 +1079,22 @@ function createDataEdge(srcId, srcPort, tgtId, tgtPort) {
   return true;
 }
 
+function normalizeDestructureLabel(label, fallbackPort = '') {
+  const raw = String(label || '').trim();
+  if (!raw || raw === '解构' || raw === 'Destructure') {
+    return fallbackPort ? `Destructure ${fallbackPort}` : 'Destructure';
+  }
+  if (raw.startsWith('解构 ')) {
+    const rest = raw.slice(3).trim();
+    return rest ? `Destructure ${rest}` : (fallbackPort ? `Destructure ${fallbackPort}` : 'Destructure');
+  }
+  if (raw.startsWith('解构')) {
+    const rest = raw.slice(2).trim();
+    return rest ? `Destructure ${rest}` : (fallbackPort ? `Destructure ${fallbackPort}` : 'Destructure');
+  }
+  return raw;
+}
+
 function spawnDestructureNode(srcNode, srcPort, clientX, clientY) {
   const subs = getPortSubfields(srcNode, srcPort);
   if (!subs.length) return false;
@@ -673,7 +1106,7 @@ function spawnDestructureNode(srcNode, srcPort, clientX, clientY) {
   S.nodes.push({
     id,
     type: 'Destructure',
-    label: `解构 ${srcPort}`,
+    label: `Destructure ${srcPort}`,
     x: nx,
     y: ny,
     config: {
@@ -687,7 +1120,7 @@ function spawnDestructureNode(srcNode, srcPort, clientX, clientY) {
   saveLocalLayout();
   saveGraph();
   log(`Unpack: ${srcNode.id}.${srcPort} → ${id}`, 'var(--cyan)');
-  toast(`已创建解构节点: ${srcPort}`, 'success');
+  toast(`Created Destructure node: ${srcPort}`, 'success');
   return true;
 }
 
@@ -761,7 +1194,7 @@ function onEdgeUp(e) {
   } else if (!S.edgeSrc.isExec && (!tgt || !tgt.closest('.node'))) {
     const dist = Math.hypot(e.clientX - (S.edgeSrc.startX || e.clientX), e.clientY - (S.edgeSrc.startY || e.clientY));
     const srcNode = $(S.edgeSrc.nid);
-    if (dist > 16 && srcNode) {
+    if (dist > 12 && srcNode) {
       spawnDestructureNode(srcNode, S.edgeSrc.port, e.clientX, e.clientY);
     }
   }
@@ -859,6 +1292,7 @@ function serializeEdges(edgeList = null) {
   const out = [];
   Object.values(byPair).forEach((pair) => {
     let hasRich = false;
+    let hasPlainCtrl = false;
     const seenData = new Set();
     const seenCtrl = new Set();
     pair.forEach((e) => {
@@ -875,9 +1309,11 @@ function serializeEdges(edgeList = null) {
           seenCtrl.add(e.sp);
           out.push({ source: e.s, sourcePort: e.sp, target: e.t });
         }
+      } else if (e.flowType === 'control') {
+        hasPlainCtrl = true;
       }
     });
-    if (!hasRich && pair.length) {
+    if ((!hasRich || hasPlainCtrl) && pair.length) {
       out.push({ source: pair[0].s, target: pair[0].t });
     }
   });
@@ -900,6 +1336,7 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
       config: n.config || {},
       inp: n.inputs ? n.inputs.map((p) => p.name) : undefined,
       out: n.outputs ? n.outputs.map((p) => p.name) : undefined,
+      inferredResultKeys: Array.isArray(n.inferredResultKeys) ? [...n.inferredResultKeys] : undefined,
     };
   });
   S.nidGen = Math.max(S.nodes.length + 1, S.nidGen || 1);
@@ -907,10 +1344,11 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
   const visualEdges = [];
   const destrByOriginKey = new Map();
 
-  // Restore saved visual Destructure nodes whose upstream source node still exists (supports chaining).
-  const savedVds = (savedLayout && Array.isArray(savedLayout.virtualDestructures))
-    ? [...savedLayout.virtualDestructures]
-    : [];
+  // Restore saved visual Destructure nodes (prefer .agrc flowData.destructures, fallback to localStorage).
+  const hasFlowDestrs = Array.isArray(flowData.destructures) && flowData.destructures.length > 0;
+  const savedVds = hasFlowDestrs
+    ? flowData.destructures.map((d) => ({ ...d }))
+    : ((savedLayout && Array.isArray(savedLayout.virtualDestructures)) ? [...savedLayout.virtualDestructures] : []);
   let progressed = true;
   while (progressed && savedVds.length) {
     progressed = false;
@@ -921,13 +1359,16 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
         continue;
       }
       if (vd.src && !$(vd.src)) continue;
-      const savedPos = savedLayout && savedLayout.pos && savedLayout.pos[vd.id];
+      const vdPos = (vd.position && typeof vd.position.x === 'number' && typeof vd.position.y === 'number')
+        ? vd.position
+        : (savedLayout && savedLayout.pos && savedLayout.pos[vd.id]);
       const dNode = {
         id: vd.id,
         type: 'Destructure',
-        label: vd.label || `解构 ${vd.sp || ''}`,
-        x: savedPos ? savedPos.x : 40,
-        y: savedPos ? savedPos.y : 40,
+        label: normalizeDestructureLabel(vd.label, vd.sp || ''),
+        x: vdPos ? vdPos.x : 40,
+        y: vdPos ? vdPos.y : 40,
+        _savedPos: vdPos ? { x: vdPos.x, y: vdPos.y } : null,
         config: { sourcePort: vd.sp || '', fields: Array.isArray(vd.fields) ? [...vd.fields] : [] },
       };
       S.nodes.push(dNode);
@@ -952,7 +1393,7 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
       dNode = {
         id,
         type: 'Destructure',
-        label: `解构 ${rootPort}`,
+        label: `Destructure ${rootPort}`,
         x: savedPos ? savedPos.x : 40,
         y: savedPos ? savedPos.y : 40,
         config: { sourcePort: rootPort, fields: defaults },
@@ -993,6 +1434,19 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
     return { rootPort: parts[0], subfield: parts.slice(1).join('.') };
   };
 
+  // Count distinct dotted subfields per (source, rootPort); only auto-create a visual Destructure
+  // node when 2+ distinct subfields fan out from the same port (single-field paths stay direct).
+  const dottedSubfieldsByKey = new Map();
+  rawEdges.forEach((e) => {
+    const srcNode = $(e.source);
+    if (!srcNode || normalizeType(srcNode.type) === 'Router' || !e.sourcePort || !e.targetPort) return;
+    const split = splitDottedPort(srcNode, e.sourcePort);
+    if (!split) return;
+    const key = `${e.source}\t${split.rootPort}`;
+    if (!dottedSubfieldsByKey.has(key)) dottedSubfieldsByKey.set(key, new Set());
+    dottedSubfieldsByKey.get(key).add(split.subfield);
+  });
+
   rawEdges.forEach((e) => {
     const srcNode = $(e.source);
     const isRouter = srcNode && normalizeType(srcNode.type) === 'Router';
@@ -1012,7 +1466,8 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
         return;
       }
       const split = splitDottedPort(srcNode, e.sourcePort);
-      if (split) {
+      const subSet = split ? dottedSubfieldsByKey.get(`${e.source}\t${split.rootPort}`) : null;
+      if (split && subSet && subSet.size >= 2) {
         const dNode = ensureDestructureNode(srcNode, split.rootPort, split.subfield);
         visualEdges.push({ s: dNode.id, sp: split.subfield, t: e.target, tp: e.targetPort, flowType: 'data' });
         return;
@@ -1067,7 +1522,7 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
   });
 
   const canReachIndirectly = (u, v) => {
-    if (loopBack.has(`${u}\t${v}`)) return false;
+    const isBack = loopBack.has(`${u}\t${v}`);
     const vis = new Set([u]);
     const stack = (execAdj[u] || []).filter((w) => w !== v && !loopBack.has(`${u}\t${w}`));
     while (stack.length) {
@@ -1075,6 +1530,7 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
       if (cur === v) return true;
       if (vis.has(cur)) continue;
       vis.add(cur);
+      if (isBack && (execAdj[cur] || []).includes(v)) return true;
       (execAdj[cur] || []).forEach((nxt) => {
         if (!loopBack.has(`${cur}\t${nxt}`) && !vis.has(nxt)) stack.push(nxt);
       });
@@ -1103,15 +1559,48 @@ function loadFlowDataIntoCanvas(flowData, savedLayout) {
     return true;
   });
 
+  const flowPosMap = {};
+  rawNodes.forEach((rn) => {
+    if (rn && rn.position && typeof rn.position.x === 'number' && typeof rn.position.y === 'number') {
+      flowPosMap[rn.id] = { x: rn.position.x, y: rn.position.y };
+    }
+  });
   const allRealNodesSaved = !!(savedLayout && savedLayout.pos && rawNodes.every((n) => savedLayout.pos[n.id]));
   const autoPos = layoutNodesTopological(S.nodes, S.edges);
   S.nodes.forEach((n) => {
+    const fromFlow = flowPosMap[n.id] || n._savedPos;
     const saved = allRealNodesSaved && savedLayout.pos[n.id];
-    const p = saved || autoPos[n.id] || { x: 40, y: 40 };
+    const p = fromFlow || saved || autoPos[n.id] || { x: 40, y: 40 };
     n.x = p.x;
     n.y = p.y;
+    delete n._savedPos;
   });
 
+  S.groups = Array.isArray(flowData.groups)
+    ? flowData.groups.filter((g) => g && g.id).map((g) => {
+        const grp = { ...g };
+        if ((grp.x === undefined || grp.y === undefined || grp.w === undefined || grp.h === undefined) && Array.isArray(grp.nodeIds) && grp.nodeIds.length) {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          grp.nodeIds.forEach((nid) => {
+            const nd = $(nid);
+            if (!nd) return;
+            minX = Math.min(minX, nd.x);
+            minY = Math.min(minY, nd.y);
+            maxX = Math.max(maxX, nd.x + 250);
+            maxY = Math.max(maxY, nd.y + estimateNodeHeight(nd));
+          });
+          if (minX < Infinity) {
+            grp.x = Math.round(minX - 28);
+            grp.y = Math.round(minY - 48);
+            grp.w = Math.round(maxX - minX + 56);
+            grp.h = Math.round(maxY - minY + 72);
+          }
+        }
+        return grp;
+      })
+    : [];
+  if (S.selectedIds) S.selectedIds.clear();
+  updateMultiSelBar();
   S.selId = null;
   S.selEdge = -1;
   render();
@@ -1131,36 +1620,98 @@ function hideContextMenu() {
   if (m) m.style.display = 'none';
 }
 
+let _qaState = { x: 120, y: 120, idx: 0, filtered: [] };
+
+function openQuickAdd(clientX, clientY) {
+  const menu = document.getElementById('quickAddMenu');
+  if (!menu) return;
+  const rect = getCA().getBoundingClientRect();
+  _qaState.x = Math.round((clientX - rect.left - S.panX) / S.zoom + 125);
+  _qaState.y = Math.round((clientY - rect.top - S.panY) / S.zoom + 20);
+  _qaState.idx = 0;
+
+  menu.style.left = `${Math.min(clientX, window.innerWidth - 276)}px`;
+  menu.style.top = `${Math.min(clientY, window.innerHeight - 290)}px`;
+  menu.classList.add('open');
+
+  const inp = document.getElementById('quickAddInp');
+  if (inp) {
+    inp.value = '';
+    renderQuickAddList();
+    setTimeout(() => inp.focus(), 10);
+  }
+}
+
+function closeQuickAdd() {
+  const menu = document.getElementById('quickAddMenu');
+  if (menu) menu.classList.remove('open');
+}
+
+function renderQuickAddList() {
+  const q = (document.getElementById('quickAddInp')?.value || '').trim().toLowerCase();
+  _qaState.filtered = Object.entries(TYPES).filter(([type, info]) =>
+    !q ||
+    type.toLowerCase().includes(q) ||
+    (info.bd && info.bd.toLowerCase().includes(q)) ||
+    (info.desc && info.desc.toLowerCase().includes(q)) ||
+    (info.category && info.category.toLowerCase().includes(q))
+  );
+  if (_qaState.idx >= _qaState.filtered.length) _qaState.idx = 0;
+  const list = document.getElementById('quickAddList');
+  if (!list) return;
+  if (!_qaState.filtered.length) {
+    list.innerHTML = '<div style="padding:10px;text-align:center;color:var(--text-dim);font-size:11px;">No matches</div>';
+    return;
+  }
+  list.innerHTML = _qaState.filtered.map(([type, info], i) => `
+    <div class="qa-item ${i === _qaState.idx ? 'active' : ''}" onclick="spawnNodeAtCursor('${escAttr(type)}')">
+      <span class="palette-icon-badge" style="color:${info.cl};background:color-mix(in srgb, ${info.cl} 16%, transparent);"><i class="${info.ic}"></i></span>
+      <div style="min-width:0;">
+        <div style="font-weight:600;color:var(--text-focus);">${esc(type)}</div>
+        
+      </div>
+    </div>`).join('');
+}
+
+function onQuickAddKey(e) {
+  if (e.key === 'Escape') { closeQuickAdd(); return; }
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (_qaState.filtered.length) { _qaState.idx = (_qaState.idx + 1) % _qaState.filtered.length; renderQuickAddList(); }
+    return;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (_qaState.filtered.length) { _qaState.idx = (_qaState.idx - 1 + _qaState.filtered.length) % _qaState.filtered.length; renderQuickAddList(); }
+    return;
+  }
+  if (e.key === 'Enter' && _qaState.filtered[_qaState.idx]) {
+    e.preventDefault();
+    spawnNodeAtCursor(_qaState.filtered[_qaState.idx][0]);
+  }
+}
+
+function spawnNodeAtCursor(type) {
+  closeQuickAdd();
+  addNode(type, _qaState.x, _qaState.y);
+}
+
 function showContextMenu(clientX, clientY, nodeId) {
+  closeQuickAdd();
+  if (!nodeId) {
+    openQuickAdd(clientX, clientY);
+    return;
+  }
   const m = document.getElementById('ctxMenu');
   if (!m) return;
-  const cp = {
-    x: (clientX - getCA().getBoundingClientRect().left - S.panX) / S.zoom,
-    y: (clientY - getCA().getBoundingClientRect().top - S.panY) / S.zoom,
-  };
-  let html = '';
-  if (nodeId) {
-    html = `
-      <div class="ctx-menu-item" onclick="hideContextMenu();sel('${escAttr(nodeId)}');switchTab('inspector');"><span><i class="fas fa-sliders-h mr-2"></i>Inspect</span></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();duplicateNode('${escAttr(nodeId)}');"><span><i class="fas fa-copy mr-2"></i>Duplicate</span><span class="kbd-hint">Ctrl+D</span></div>
-      <div class="ctx-menu-sep"></div>
-      <div class="ctx-menu-item danger" onclick="hideContextMenu();delNode('${escAttr(nodeId)}');"><span><i class="fas fa-trash-can mr-2"></i>Delete Node</span><span class="kbd-hint">Del</span></div>`;
-  } else {
-    html = `
-      <div class="ctx-menu-item" onclick="hideContextMenu();addNode('LLM_Task',${Math.round(cp.x + 125)},${Math.round(cp.y + 20)});"><span><i class="fas fa-brain mr-2" style="color:var(--purple);"></i>Add LLM_Task</span></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();addNode('Tool_Executor',${Math.round(cp.x + 125)},${Math.round(cp.y + 20)});"><span><i class="fas fa-wrench mr-2" style="color:var(--orange);"></i>Add Tool_Executor</span></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();addNode('Script_Node',${Math.round(cp.x + 125)},${Math.round(cp.y + 20)});"><span><i class="fas fa-code mr-2" style="color:var(--blue);"></i>Add Script_Node</span></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();addNode('Router',${Math.round(cp.x + 125)},${Math.round(cp.y + 20)});"><span><i class="fas fa-random mr-2" style="color:var(--cyan);"></i>Add Router</span></div>
-      <div class="ctx-menu-sep"></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();autoLayout();"><span><i class="fas fa-diagram-project mr-2"></i>Auto Layout</span></div>
-      <div class="ctx-menu-item" onclick="hideContextMenu();fitView();"><span><i class="fas fa-expand mr-2"></i>Fit View</span></div>
-      <div class="ctx-menu-sep"></div>
-      <div class="ctx-menu-item danger" onclick="hideContextMenu();resetCanvas();"><span><i class="fas fa-broom mr-2"></i>Clear Canvas</span></div>`;
-  }
-  m.innerHTML = html;
+  m.innerHTML = `
+    <div class="ctx-menu-item" onclick="hideContextMenu();sel('${escAttr(nodeId)}');"><span><i class="fas fa-sliders-h mr-2"></i>Inspect</span></div>
+    <div class="ctx-menu-item" onclick="hideContextMenu();duplicateNode('${escAttr(nodeId)}');"><span><i class="fas fa-copy mr-2"></i>Duplicate</span><span class="kbd-hint">Ctrl+D</span></div>
+    <div class="ctx-menu-sep"></div>
+    <div class="ctx-menu-item danger" onclick="hideContextMenu();delNode('${escAttr(nodeId)}');"><span><i class="fas fa-trash-can mr-2"></i>Delete Node</span><span class="kbd-hint">Del</span></div>`;
   m.style.display = 'block';
   const mw = m.offsetWidth || 180;
-  const mh = m.offsetHeight || 160;
+  const mh = m.offsetHeight || 120;
   m.style.left = `${Math.min(clientX, window.innerWidth - mw - 8)}px`;
   m.style.top = `${Math.min(clientY, window.innerHeight - mh - 8)}px`;
 }
@@ -1172,6 +1723,7 @@ function setupCanvasEvents() {
 
   ca.addEventListener('mousedown', (e) => {
     hideContextMenu();
+    closeQuickAdd();
     if (e.target === ca || e.target.tagName === 'svg' || e.target.closest('.svg-layer')) {
       if (S.dragId || S.edgeSrc) return;
       const cp = cPos(e);
@@ -1183,8 +1735,58 @@ function setupCanvasEvents() {
         e.preventDefault();
         return;
       }
+      if (e.shiftKey && e.button === 0) {
+        e.preventDefault();
+        const box = document.getElementById('marqueeBox');
+        const sx = e.clientX, sy = e.clientY;
+        const onMMove = (ev) => {
+          const x1 = Math.min(sx, ev.clientX), y1 = Math.min(sy, ev.clientY);
+          const w = Math.abs(ev.clientX - sx), h = Math.abs(ev.clientY - sy);
+          if (box) {
+            box.style.display = 'block';
+            box.style.left = `${x1}px`;
+            box.style.top = `${y1}px`;
+            box.style.width = `${w}px`;
+            box.style.height = `${h}px`;
+          }
+        };
+        const onMUp = (ev) => {
+          document.removeEventListener('mousemove', onMMove);
+          document.removeEventListener('mouseup', onMUp);
+          if (box) box.style.display = 'none';
+          const cr = ca.getBoundingClientRect();
+          const wx1 = (Math.min(sx, ev.clientX) - cr.left - S.panX) / S.zoom;
+          const wy1 = (Math.min(sy, ev.clientY) - cr.top - S.panY) / S.zoom;
+          const wx2 = (Math.max(sx, ev.clientX) - cr.left - S.panX) / S.zoom;
+          const wy2 = (Math.max(sy, ev.clientY) - cr.top - S.panY) / S.zoom;
+          if (!S.selectedIds) S.selectedIds = new Set();
+          S.selectedIds.clear();
+          S.nodes.forEach((n) => {
+            const nx2 = n.x + 250, ny2 = n.y + estimateNodeHeight(n);
+            if (n.x <= wx2 && nx2 >= wx1 && n.y <= wy2 && ny2 >= wy1) {
+              S.selectedIds.add(n.id);
+            }
+          });
+          if (S.selectedIds.size >= 2) {
+            createGroupFromSelection();
+          } else {
+            S.selId = S.selectedIds.size === 1 ? [...S.selectedIds][0] : null;
+            S.selectedIds.clear();
+            updateMultiSelBar();
+            render();
+          }
+        };
+        document.addEventListener('mousemove', onMMove);
+        document.addEventListener('mouseup', onMUp);
+        return;
+      }
+      if (S.selectedIds && S.selectedIds.size) {
+        S.selectedIds.clear();
+        updateMultiSelBar();
+      }
       S.selEdge = -1;
       S.selId = null;
+      S.focusedGroupId = null;
       S.isPan = true;
       S.pS = { x: e.clientX - S.panX, y: e.clientY - S.panY };
       ca.style.cursor = 'grabbing';
@@ -1256,6 +1858,7 @@ function setupCanvasEvents() {
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#ctxMenu')) hideContextMenu();
+    if (!e.target.closest('#quickAddMenu')) closeQuickAdd();
   });
 
   ca.addEventListener('wheel', (e) => {
@@ -1326,10 +1929,15 @@ function setupCanvasEvents() {
       } else if (S.selId) {
         delNode();
       }
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === 'g' || e.key === 'G')) {
+      e.preventDefault();
+      createGroupFromSelection();
     } else if (e.key === 'Escape') {
       S.selId = null;
       S.selEdge = -1;
       S.edgeSrc = null;
+      if (S.selectedIds) S.selectedIds.clear();
+      updateMultiSelBar();
       hideContextMenu();
       render();
     } else if ((e.key === 'f' || e.key === 'F') && S.selId) {

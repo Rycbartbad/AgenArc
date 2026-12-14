@@ -2,7 +2,7 @@
 AgenArc - Directed-graph Agent Orchestration Engine
 """
 
-__version__ = "0.8.0"
+__version__ = "0.8.2"
 __author__ = "Rycbartbad"
 
 from agenarc.engine.executor import ExecutionEngine, ExecutionMode, ExecutionResult, GraphResult, NodeStatus

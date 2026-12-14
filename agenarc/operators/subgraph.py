@@ -149,13 +149,33 @@ class SubGraphOperator(IOperator):
             # 6. Load child protocol
             child_engine.load_protocol(str(child_path))
 
-            # 7. Run child preserving parent execution mode (default ASYNC)
+            # 7. Resolve auto-mount path in parent's flat ctx tree
+            node_config = context.get("_node_config", {})
+            parent_node_id = str(context.get("_node_id") or child_path.stem or "subgraph")
+            parent_state = getattr(context, "_state", None)
+            shared_ctx = parent_state.ctx_root if parent_state is not None else None
+            parent_mount = parent_state.ctx_mount if parent_state is not None else ()
+            mount_cfg = str(node_config.get("ctx_mount", "auto") or "auto").strip()
+            if mount_cfg in ("/", "root"):
+                child_mount: tuple[str, ...] = ()
+            elif mount_cfg == "auto":
+                child_mount = (*parent_mount, parent_node_id)
+            else:
+                parts = tuple(p for p in mount_cfg.split(".") if p)
+                child_mount = (*parent_mount, *parts)
+
+            # Run child preserving parent execution mode (default ASYNC)
             parent_mode = context.get("_execution_mode")
             exec_mode = parent_mode if isinstance(parent_mode, ExecutionMode) else ExecutionMode.ASYNC
             child_inputs = dict(inputs)
             child_inputs["_subgraph_depth"] = depth + 1
 
-            result = await child_engine.execute(initial_inputs=child_inputs, mode=exec_mode)
+            result = await child_engine.execute(
+                initial_inputs=child_inputs,
+                mode=exec_mode,
+                shared_ctx=shared_ctx,
+                ctx_mount=child_mount,
+            )
 
             # Propagate child trace into parent TraceCollector if active
             parent_trace = context.get("_trace_collector")

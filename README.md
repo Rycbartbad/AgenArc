@@ -9,7 +9,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/agenarc?color=blue)](https://pypi.org/project/agenarc/)
 [![Python](https://img.shields.io/pypi/pyversions/agenarc)](https://pypi.org/project/agenarc/)
 [![License](https://img.shields.io/github/license/Rycbartbad/AgenArc)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-785%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
+[![Tests](https://img.shields.io/badge/tests-900%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
 
 </div>
 
@@ -31,7 +31,7 @@
 
 ```
 ╔══════════════════════════════════════════════════════════════════════════════════╗
-║                AgenArc v0.7  ·  Layered Agent Graph Architecture                 ║
+║                AgenArc v0.8  ·  Layered Agent Graph Architecture                 ║
 ╠══════════════════════════════════════════════════════════════════════════════════╣
 ║                                                                                  ║
 ║  ┌──────────────────┐  ┌──────────────────────────┐  ┌────────────────────────┐  ║
@@ -73,7 +73,7 @@
 | **Plugins** | Python / C++ / External loaders, hot-reload (file watching), event plugins |
 | **Visualization** | Web IDE — graph editor, file tree editor, syntax highlighting, context panel, trace waterfall |
 | **SubGraph** | Embed `.agrc` bundles as nodes — isolated context, auto port resolution, pack embedding |
-| **CLI** | `run` / `shell` / `serve` / `validate` / `info` / `pack` / `visualize` / `init` |
+| **CLI** | Target-first `--tui` / `--gui` / `-i` / `--serve` + `new` / `validate` / `info` / `pack` / `init` / `models` |
 
 ## Node Types
 
@@ -82,15 +82,16 @@
 | SubGraph | Embed and execute a nested `.agrc` bundle as a sub-graph with isolated context | auto-resolved from child bundle: trigger outputs → inputs, terminal node outputs → outputs |
 | `Trigger` | Entry point normalizing input & metadata | — → `payload`, `meta` (destructurable: `meta.source`, `meta.user_id`, etc.) |
 | `LLM_Task` | LLM inference (streaming, tool calling, thinking control) | `messages`, `tools` → `message`, `response`, `error` (destructurable: `message.content`, `.reasoning`, `.tool_calls`, `.has_tool_calls`) |
-| `Tool_Executor` | Execute tool calls via plugins, builtins, or scripts | `tool_calls` → `tool_messages`, `results`, `success`, `error` |
 | `Router` | Conditional branching (all matches execute in parallel) | `input` → dynamic output ports |
-| `Join` | Synchronize parallel branches (merge / concat / first) | dynamic → `output` |
-| `Memory_I/O` | Persistent key-value storage (transactional + checkpoint) | `key`, `value` → `value`, `success` |
+| `Join` | Synchronize parallel branches (merge / concat / first / last) | dynamic → `output` |
+| `Storage` | Persistent disk KV storage (scoped, TTL, transactional) | `key`, `value`, `default` → `value`, `success` |
 | `Script_Node` | Inline Python with AST safety (3 trust levels) | arbitrary → `result` |
-| `Prompt_Builder` | Multi-turn conversation & tool history management | `user`, `assistant`, `tool_results` → `messages` |
+| `Prompt_Builder` | Session-scoped multi-turn & single-node ReAct history | `user`, `assistant`, `tool_results` → `messages` |
+| `Message_Filter` | Zero-code message history filtering & CoT/tool cleanup | `messages` → `messages` |
+| `String_Op` | Zero-code string manipulation (`trim`, `replace`, regex, `split`/`join`, `concat`, `template`, `slice`, `json_parse`) | `text`, `extra` → `result`, `matched`, `length` |
+| `Context` | Unified flat in-memory `ctx` operations (path addressing, auto-mounted for SubGraphs) | `key`, `value`, `default` → `value`, `success` |
 | `Log` | Log and pass-through | `message` → `message` |
-| `Context_Set` | Set global context values | `key`, `value` → `success` |
-| `Context_Get` | Read global context values | `key` → `value` |
+| `Display` | Unified v1.0 UI rendering sink (`steps`-only `DisplayEnvelope`, custom Chat UI bridge, auto-collects run errors) | `data`, `view`, `content`, `reasoning`, `tool_calls`, `tool_results`, `session_name`, `history`, `usage`, `attachments`, `sources`, `suggestions`, `error`, `meta` → `display`, `content` |
 | `Asset_Reader` | Read files from bundle via VFS | `path` → `content`, `success` |
 | `Asset_Writer` | Write files with atomic operations | `path`, `content` → `success` |
 | `Runtime_Reload` | Hot reload scripts and plugins at runtime | `target` → `success` |
@@ -105,16 +106,19 @@ pip install agenarc
 
 ```bash
 # Run a chat agent
-agenarc run examples/my_first_agent.agrc --input '{"payload":"Hello!"}'
+agenarc examples/pi.agrc -i "Hello!"
 
 # Interactive REPL
-agenarc shell examples/my_first_agent.agrc
+agenarc examples/pi.agrc --tui
 
 # Background service with plugins
-agenarc serve examples/euchea.agrc
+agenarc examples/euchea.agrc --serve
 
 # Web-based graph editor
-agenarc visualize examples/my_first_agent.agrc
+agenarc examples/pi.agrc --gui
+
+# List configured providers & fetch available models
+agenarc models
 ```
 
 ### Python SDK
@@ -124,7 +128,7 @@ import asyncio
 from agenarc import AgentRuntime
 
 async def main():
-    async with AgentRuntime.open("examples/my_first_agent.agrc") as rt:
+    async with AgentRuntime.open("examples/pi.agrc") as rt:
         result = await rt.run({"payload": "Hello!"})
         print(result.status, result.final_outputs)
 
@@ -135,9 +139,9 @@ asyncio.run(main())
 
 | Agent | Description |
 |-------|-------------|
-| `my_first_agent.agrc` | Minimal ReAct agent core — Thought → Action → Observation loop with multi-turn memory |
-| `qq_bot_agent.agrc` | QQ bot with event plugin (`serve` mode) |
-| `euchea.agrc` | PDF → C++ code generation via Alt+A hotkey (`serve` mode) |
+| `pi.agrc` | Full ReAct coding agent (`Pi`) — 7 `@tool`s, session `Storage`, 80% context-guard `SubGraph` compaction & `Display` v1.0 |
+| `qq_bot_agent.agrc` | Modern QQ bot with event plugins, session `Storage`, `Message_Filter` & `Display` v1.0 (`serve` mode) |
+| `euchea.agrc` | Hotkey PDF → C++ code helper with VFS scripts & `Display` v1.0 (`serve` mode) |
 
 ---
 
@@ -145,7 +149,7 @@ asyncio.run(main())
 
 ```
 my_agent.agrc/
-├── manifest.json          # Metadata, permissions, hot_reload
+├── manifest.json          # v1.0 manifest (metadata, permissions, security, limits, runtime)
 ├── flow.json              # Graph definition (nodes + edges)
 ├── prompts/
 │   └── system.pt          # {{template}} prompt files
@@ -268,7 +272,7 @@ Environment variables override config: `AGENARC_OPENAI_API_KEY`, `AGENARC_OPENAI
 agenarc/
 ├── protocol/           # JSON Schema + protocol loader
 ├── engine/             # Executor, state manager, AST evaluator
-├── operators/          # 13 built-in operators
+├── operators/          # 16 built-in operators
 ├── vfs/                # agrc:// virtual filesystem
 ├── plugins/            # Plugin loader (Python/C++/External)
 ├── graph/              # Graph data structures + traversal
@@ -281,7 +285,7 @@ agenarc/
 pip install -e ".[dev]"
 
 # Run tests
-pytest tests/                          # All (742 passed)
+pytest tests/                          # All (900 passed)
 pytest tests/ --cov=agenarc            # With coverage (~62%)
 pytest tests/unit/test_builtin_operators.py -v  # Single file
 

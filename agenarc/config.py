@@ -238,6 +238,32 @@ class Config:
 
         return {"api_key": None, "base_url": None, "default_model": None}
 
+    def list_providers(self) -> dict[str, dict[str, Any]]:
+        """Return all configured providers merged with environment overrides."""
+        names: list[str] = []
+        seen: set[str] = set()
+
+        def _add(name: str) -> None:
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+
+        providers_block = self._config.get("providers")
+        if isinstance(providers_block, dict):
+            for k in providers_block:
+                _add(str(k))
+
+        for k, v in self._config.items():
+            if k in ("providers", "agent", "memory") or not isinstance(v, dict):
+                continue
+            if any(field in v for field in ("api_key", "base_url", "default_model", "models")):
+                _add(str(k))
+
+        for k in self._env_overrides:
+            _add(str(k))
+
+        return {name: self.get_provider_config(name) for name in names}
+
     def get_default_provider(self) -> str:
         """Get default provider name."""
         return self.get("default_provider", "openai")

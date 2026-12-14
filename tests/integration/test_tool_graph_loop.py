@@ -1,10 +1,10 @@
 """Integration tests for explicit graph-orchestrated LLM tool calling loops."""
 
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from agenarc.cli.commands.new import create_agrc_template
 from agenarc.config import Config
 from agenarc.engine.executor import ExecutionEngine, ExecutionMode, NodeStatus
 from agenarc.operators.registry import get_default_registry
@@ -22,8 +22,8 @@ def _build_engine():
 class TestExplicitToolGraphLoop:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", [ExecutionMode.SYNC, ExecutionMode.ASYNC, ExecutionMode.PARALLEL])
-    async def test_explicit_multi_turn_tool_loop_all_modes(self, monkeypatch, mode):
-        """Verify Trigger -> PB -> LLM_Task -> Router -> Tool_Executor -> PB -> LLM_Task -> Router -> PB -> Log."""
+    async def test_explicit_multi_turn_tool_loop_all_modes(self, monkeypatch, tmp_path, mode):
+        """Verify PB -> LLM_Task -> Router(finish_reason) -> Script_Node tool calling loop."""
         cfg = Config(
             config_dict={
                 "providers": {
@@ -97,7 +97,7 @@ class TestExplicitToolGraphLoop:
         fake_client.close = AsyncMock()
 
         engine = _build_engine()
-        example_dir = Path(__file__).resolve().parents[2] / "examples" / "tool_agent.agrc"
+        example_dir = create_agrc_template(tmp_path / "my_first_agent.agrc", template="react")
         ProtocolLoader(validate=True).load(example_dir)
         engine.load_protocol(example_dir)
 
@@ -112,7 +112,7 @@ class TestExplicitToolGraphLoop:
 
         assert result.status == "success"
         assert turn["count"] == 3
-        assert result.node_results["tool_exec"].status == NodeStatus.COMPLETED
+        assert result.node_results["tool_call"].status == NodeStatus.COMPLETED
         assert result.node_results["pb_assistant"].status == NodeStatus.COMPLETED
         assert result.node_results["log_1"].status == NodeStatus.COMPLETED
         assert result.final_outputs["log_1"]["message"] == "Final answer is 40."
@@ -137,8 +137,8 @@ class TestExplicitToolGraphLoop:
         assert llm_traces[-1]["tokens"] == {"prompt": 10, "completion": 5}
 
     @pytest.mark.asyncio
-    async def test_explicit_tool_graph_zero_tool_calls_prunes_tool_branch(self, monkeypatch):
-        """When LLM returns no tool calls on turn 1, tool_exec and pb_tool are skipped cleanly."""
+    async def test_explicit_tool_graph_zero_tool_calls_prunes_tool_branch(self, monkeypatch, tmp_path):
+        """When LLM returns no tool calls on turn 1, tool_call and pb_tool are skipped cleanly."""
         cfg = Config(
             config_dict={
                 "providers": {
@@ -171,7 +171,7 @@ class TestExplicitToolGraphLoop:
         fake_client.close = AsyncMock()
 
         engine = _build_engine()
-        example_dir = Path(__file__).resolve().parents[2] / "examples" / "tool_agent.agrc"
+        example_dir = create_agrc_template(tmp_path / "my_first_agent.agrc", template="react")
         ProtocolLoader(validate=True).load(example_dir)
         engine.load_protocol(example_dir)
 
@@ -184,17 +184,18 @@ class TestExplicitToolGraphLoop:
         result = await engine.execute({"payload": "Hi"})
 
         assert result.status == "success"
-        assert result.node_results["tool_exec"].status == NodeStatus.SKIPPED
+        assert result.node_results["tool_call"].status == NodeStatus.SKIPPED
         assert result.node_results["pb_tool"].status == NodeStatus.SKIPPED
         assert result.node_results["pb_assistant"].status == NodeStatus.COMPLETED
         assert result.final_outputs["log_1"]["message"] == "Hello directly!"
 
-    def test_tool_executor_registered_in_default_registry(self):
+    def test_tool_executor_replaced_by_script_node_in_default_registry(self):
         reg = get_default_registry()
-        assert "Tool_Executor" in reg.list_types()
+        assert "Tool_Executor" not in reg.list_types()
+        assert "Script_Node" in reg.list_types()
 
     @pytest.mark.asyncio
-    async def test_explicit_tool_loop_enforces_router_max_iterations(self, monkeypatch):
+    async def test_explicit_tool_loop_enforces_router_max_iterations(self, monkeypatch, tmp_path):
         """Infinite tool-call loop is bounded cleanly by Router max_iterations."""
         cfg = Config(
             config_dict={
@@ -234,12 +235,13 @@ class TestExplicitToolGraphLoop:
         fake_client.close = AsyncMock()
 
         engine = _build_engine()
-        example_dir = Path(__file__).resolve().parents[2] / "examples" / "tool_agent.agrc"
+        example_dir = create_agrc_template(tmp_path / "my_first_agent.agrc", template="react")
         engine.load_protocol(example_dir)
         assert engine.graph is not None
-        router_node = engine.graph.get_node("router_tool")
+        router_node = engine.graph.get_node("router_react")
         assert router_node is not None
         router_node.config.data["max_iterations"] = 2
+        router_node.config.data["on_max_iterations"] = "error"
 
         llm_node = engine.graph.get_node("llm_1")
         assert llm_node is not None
@@ -251,8 +253,8 @@ class TestExplicitToolGraphLoop:
         assert "exceeded 2 iterations" in str(res.error)
 
     @pytest.mark.asyncio
-    async def test_my_first_agent_react_core_and_multi_turn(self, monkeypatch):
-        """Verify examples/my_first_agent.agrc implements minimal ReAct loop + multi-turn shell session."""
+    async def test_my_first_agent_react_core_and_multi_turn(self, monkeypatch, tmp_path):
+        """Verify ReAct react template bundle implements minimal ReAct loop + multi-turn shell session."""
         cfg = Config(
             config_dict={
                 "providers": {
@@ -313,7 +315,7 @@ class TestExplicitToolGraphLoop:
         fake_client.close = AsyncMock()
 
         engine = _build_engine()
-        example_dir = Path(__file__).resolve().parents[2] / "examples" / "my_first_agent.agrc"
+        example_dir = create_agrc_template(tmp_path / "my_first_agent.agrc", template="react")
         ProtocolLoader(validate=True).load(example_dir)
         engine.load_protocol(example_dir)
         assert engine.graph is not None

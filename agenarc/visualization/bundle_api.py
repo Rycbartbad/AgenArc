@@ -93,3 +93,40 @@ def save_bundle_file(bundle_path: str | None, file_path: str, content: str) -> b
     except (PermissionError, OSError) as e:
         logger.warning("Failed to save bundle file %s: %s", file_path, e)
         return False
+
+
+def repack_agrc_archive(extract_dir: Path, archive_path: Path) -> bool:
+    """Atomically repack an extracted temp bundle directory back into its source .agrc archive."""
+    import os
+    import tempfile
+    import zipfile
+
+    if not extract_dir or not archive_path:
+        return False
+    if not extract_dir.is_dir():
+        return False
+    archive_path = Path(archive_path)
+    if not archive_path.parent.exists():
+        return False
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".agrc_save_", suffix=".tmp", dir=str(archive_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for file_path in sorted(extract_dir.rglob("*")):
+                if not file_path.is_file():
+                    continue
+                if file_path.name.endswith(".tmp") or "__pycache__" in file_path.parts:
+                    continue
+                arcname = file_path.relative_to(extract_dir)
+                zf.write(file_path, arcname)
+        os.replace(tmp_path, archive_path)
+        return True
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        return False

@@ -9,6 +9,8 @@ provider fallback, tool calling, thinking on/off, and thinking effort controls.
 import copy
 import inspect
 import json
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any
@@ -26,6 +28,179 @@ _EFFORT_TO_BUDGET: dict[str, int] = {
     "high": 16384,
     "xhigh": 32768,
 }
+
+_BUILTIN_PROVIDER_BASE_URLS: dict[str, str] = {
+    "deepseek": "https://api.deepseek.com",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "ollama": "http://localhost:11434/v1",
+    "opencode-go": "https://opencode.ai/zen/go/v1",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "dashscope": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "zhipu": "https://open.bigmodel.cn/api/paas/v4",
+    "moonshot": "https://api.moonshot.cn/v1",
+}
+
+_BUILTIN_FALLBACK_MODELS: dict[str, list[str]] = {
+    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "openai": ["gpt-4o", "gpt-4o-mini"],
+    "anthropic": ["claude-sonnet-4-20250514", "claude-haiku-3-5-20250514"],
+    "groq": ["llama-3.3-70b-versatile", "mixtral-8x7b-32768"],
+    "openrouter": ["openai/gpt-4o", "anthropic/claude-sonnet-4"],
+    "ollama": ["llama3", "qwen2.5"],
+    "opencode-go": ["deepseek-v4.1-flash", "deepseek-v4-pro", "claude-haiku-5-5", "gpt-6-luna"],
+    "qwen": ["qwen-plus", "qwen-max"],
+    "dashscope": ["qwen-plus", "qwen-max"],
+    "zhipu": ["glm-4", "glm-4-flash"],
+    "moonshot": ["moonshot-v1-8k", "moonshot-v1-32k"],
+}
+
+
+def _is_opencode_target(provider: str, base_url: str | None) -> bool:
+    p = (provider or "").strip().lower()
+    u = (base_url or "").strip().lower()
+    return p in ("opencode", "opencode-go") or "opencode.ai" in u
+
+
+def _opencode_headers(
+    provider: str,
+    base_url: str | None,
+    session_id: str | None = None,
+    execution_id: str | None = None,
+) -> dict[str, str]:
+    """Return required routing headers when targeting OpenCode Go / Zen endpoints."""
+    if not _is_opencode_target(provider, base_url):
+        return {}
+    sid = str(session_id or execution_id or "agenarc-default").strip() or "agenarc-default"
+    return {
+        "x-opencode-client": "agenarc",
+        "x-opencode-session": sid,
+    }
+
+
+def fetch_provider_models(
+    provider: str = "",
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    config: Any = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """
+    Fetch available model IDs and metadata from a configured or preset LLM provider.
+
+    Falls back to configured default_model and known defaults if the remote endpoint
+    is unreachable or unconfigured.
+    """
+    cfg = config if config is not None else _get_llm_config()
+    p_name = (provider or "").strip()
+    p_cfg = cfg.get_provider_config(p_name) if p_name else {}
+
+    eff_base = (base_url or p_cfg.get("base_url") or _BUILTIN_PROVIDER_BASE_URLS.get(p_name.lower(), "") or "").strip()
+    eff_base = eff_base.rstrip("/")
+    eff_key = api_key if api_key is not None else (p_cfg.get("api_key") or "")
+    default_model = str(p_cfg.get("default_model") or "").strip()
+
+    def _fallback_result(err: str | None = None) -> dict[str, Any]:
+        fb: list[str] = []
+        if default_model:
+            fb.append(default_model)
+        for m in _BUILTIN_FALLBACK_MODELS.get(p_name.lower(), []):
+            if m not in fb:
+                fb.append(m)
+        return {
+            "provider": p_name,
+            "baseUrl": eff_base,
+            "defaultModel": default_model or (fb[0] if fb else ""),
+            "models": fb,
+            "details": [{"id": m, "name": m} for m in fb],
+            "source": "fallback",
+            "error": err,
+        }
+
+    if not eff_base:
+        return _fallback_result("No base_url configured for provider")
+
+    is_ollama = p_name.lower() == "ollama" or ":11434" in eff_base.lower()
+    is_anthropic = (p_name.lower() == "anthropic" or "anthropic.com" in eff_base.lower()) and not _is_opencode_target(
+        p_name, eff_base
+    )
+
+    try:
+        if is_ollama:
+            root = eff_base[: -len("/v1")] if eff_base.endswith("/v1") else eff_base
+            url = f"{root}/api/tags"
+            req = urllib.request.Request(url, method="GET", headers={"User-Agent": "agenarc/0.8"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = data.get("models") if isinstance(data, dict) else []
+            details: list[dict[str, Any]] = []
+            models: list[str] = []
+            for entry in raw_entries or []:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name") or "").replace(":latest", "").strip()
+                if name and name not in models:
+                    models.append(name)
+                    details.append({"id": name, "name": name, "type": "chat"})
+        else:
+            url = f"{eff_base}/models"
+            req_headers: dict[str, str] = {
+                "Content-Type": "application/json",
+                "User-Agent": "agenarc/0.8",
+            }
+            if is_anthropic:
+                if eff_key:
+                    req_headers["x-api-key"] = eff_key
+                req_headers["anthropic-version"] = "2023-06-01"
+            elif eff_key:
+                req_headers["Authorization"] = f"Bearer {eff_key}"
+            if _is_opencode_target(p_name, eff_base):
+                req_headers["x-opencode-client"] = "agenarc"
+
+            req = urllib.request.Request(url, method="GET", headers=req_headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = data.get("data") if isinstance(data, dict) else []
+            if not raw_entries and isinstance(data, dict) and isinstance(data.get("models"), list):
+                raw_entries = data["models"]
+            details = []
+            models = []
+            for entry in raw_entries or []:
+                if isinstance(entry, str):
+                    mid = entry.strip()
+                    mname = mid
+                    mtype = "chat"
+                elif isinstance(entry, dict):
+                    mid = str(entry.get("id") or entry.get("name") or "").strip()
+                    mname = str(entry.get("name") or entry.get("display_name") or mid).strip()
+                    mtype = str(entry.get("type") or "chat").strip()
+                else:
+                    continue
+                if mid and mid not in models:
+                    models.append(mid)
+                    details.append({"id": mid, "name": mname, "type": mtype})
+
+        if default_model and default_model not in models:
+            models.insert(0, default_model)
+            details.insert(0, {"id": default_model, "name": default_model, "type": "chat"})
+
+        if not models:
+            return _fallback_result("Provider returned an empty model list")
+
+        return {
+            "provider": p_name,
+            "baseUrl": eff_base,
+            "defaultModel": default_model or models[0],
+            "models": models,
+            "details": details,
+            "source": "remote",
+            "error": None,
+        }
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError, json.JSONDecodeError) as exc:
+        return _fallback_result(str(exc))
 
 
 def _safe_str(obj: Any, *attrs: str) -> str:
@@ -210,6 +385,27 @@ def _build_assistant_message(
     return msg
 
 
+_NON_TOOL_FINISH_REASONS = {"", "stop", "end_turn", "eos", "null", "none"}
+
+
+def _normalize_finish_reason(finish_reason: str, tool_calls: list[dict[str, Any]] | None) -> str:
+    """
+    Keep `finish_reason` a reliable branch signal for Router `matchRegex` conditions.
+
+    Some providers report `stop` (or nothing) next to a populated `tool_calls` array, and
+    empty tool calls can arrive with `tool_calls` as the reason. Normalizing here means
+    graphs no longer need a dedicated `has_tool_calls` flag to detect tool turns.
+    """
+    reason = (finish_reason or "").strip().lower()
+    if tool_calls:
+        if reason in _NON_TOOL_FINISH_REASONS:
+            return "tool_calls"
+        return reason
+    if reason == "tool_calls":
+        return "stop"
+    return reason or "stop"
+
+
 def _build_llm_output(
     content: str,
     reasoning: str = "",
@@ -228,7 +424,6 @@ def _build_llm_output(
         "content": content,
         "reasoning": reasoning,
         "tool_calls": tcs,
-        "has_tool_calls": bool(tcs),
         "message": message,
         "finish_reason": finish_reason,
         "usage": usage_dict,
@@ -243,22 +438,32 @@ def _build_llm_output(
     }
 
 
-def _prepare_openai_messages(messages: list[dict[str, Any]], dialect: str) -> list[dict[str, Any]]:
-    """Sanitize messages for OpenAI-compatible chat.completions APIs."""
+def _prepare_openai_messages(
+    messages: list[dict[str, Any]],
+    dialect: str,
+    thinking_enabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Sanitize messages for OpenAI-compatible chat.completions APIs (no silent reasoning stripping)."""
     last_user_idx = -1
-    for i, m in enumerate(messages):
-        if isinstance(m, dict) and m.get("role") == "user":
-            last_user_idx = i
+    if dialect == "deepseek" and thinking_enabled:
+        for idx, m in enumerate(messages):
+            if isinstance(m, dict) and m.get("role") == "user":
+                last_user_idx = idx
 
     cleaned: list[dict[str, Any]] = []
-    for i, m in enumerate(messages):
+    for idx, m in enumerate(messages):
         if not isinstance(m, dict):
             continue
-        item = {k: v for k, v in m.items() if k != "_anthropic_blocks"}
-        # DeepSeek recommends dropping reasoning_content from turns prior to the latest user turn
-        if dialect == "deepseek" and i < last_user_idx:
-            item.pop("reasoning_content", None)
-        cleaned.append(item)
+        msg_copy = {k: v for k, v in m.items() if k != "_anthropic_blocks"}
+        if (
+            dialect == "deepseek"
+            and thinking_enabled
+            and idx > last_user_idx
+            and msg_copy.get("role") == "assistant"
+            and msg_copy.get("reasoning_content") is None
+        ):
+            msg_copy["reasoning_content"] = ""
+        cleaned.append(msg_copy)
     return cleaned
 
 
@@ -345,6 +550,66 @@ def _translate_tools_to_anthropic(tools: list[dict[str, Any]]) -> list[dict[str,
             }
         )
     return translated
+
+
+def _normalize_response_format(raw: Any) -> dict[str, Any] | None:
+    """Normalize LLM_Task `response_format` config into OpenAI Chat Completions format."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        lowered = stripped.lower()
+        if lowered in ("text", "json_object"):
+            return {"type": lowered}
+        if stripped.startswith("{"):
+            parsed = json.loads(stripped)
+            if not isinstance(parsed, dict):
+                raise ValueError("response_format JSON must be an object")
+            raw = parsed
+        else:
+            raise ValueError(f"Unsupported response_format value: {stripped!r}")
+
+    if not isinstance(raw, dict):
+        raise ValueError(f"response_format must be a dict or JSON string, got {type(raw).__name__}")
+
+    fmt_type = raw.get("type")
+    if fmt_type in ("text", "json_object"):
+        return dict(raw)
+    if fmt_type == "json_schema":
+        if isinstance(raw.get("json_schema"), dict):
+            return dict(raw)
+        if isinstance(raw.get("schema"), dict):
+            return {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": str(raw.get("name") or "response"),
+                    "strict": bool(raw.get("strict", True)),
+                    "schema": raw["schema"],
+                },
+            }
+        raise ValueError("response_format with type='json_schema' requires a 'json_schema' or 'schema' dict")
+
+    if isinstance(raw.get("schema"), dict):
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": str(raw.get("name") or "response"),
+                "strict": bool(raw.get("strict", True)),
+                "schema": raw["schema"],
+            },
+        }
+    if fmt_type == "object" or "properties" in raw or "$schema" in raw:
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": str(raw.get("title") or "response"),
+                "strict": True,
+                "schema": raw,
+            },
+        }
+    return dict(raw)
 
 
 def _translate_tool_choice_to_anthropic(tool_choice: Any) -> dict[str, Any] | None:
@@ -532,6 +797,9 @@ class OpenAICompatibleProvider(ILLMProvider):
             req_kwargs["temperature"] = temperature
 
         response = await self._client.chat.completions.create(**req_kwargs)
+        return self._parse_completion_response(response, model=model)
+
+    def _parse_completion_response(self, response: Any, streaming: bool = False, model: str = "") -> dict[str, Any]:
         choice = response.choices[0] if getattr(response, "choices", None) else None
         msg = getattr(choice, "message", None) if choice is not None else None
 
@@ -543,8 +811,8 @@ class OpenAICompatibleProvider(ILLMProvider):
             else None
         )
         tool_calls = _extract_openai_tool_calls(raw_tc)
-        finish_reason = _safe_str(choice, "finish_reason") or ("tool_calls" if tool_calls else "stop")
-        usage = _extract_usage_dict(getattr(response, "usage", None), self._provider_name)
+        finish_reason = _normalize_finish_reason(_safe_str(choice, "finish_reason"), tool_calls)
+        usage = _extract_usage_dict(getattr(response, "usage", None), self._provider_name, streaming=streaming)
         return _build_llm_output(
             content=content,
             reasoning=reasoning,
@@ -578,6 +846,16 @@ class OpenAICompatibleProvider(ILLMProvider):
             req_kwargs["temperature"] = temperature
 
         stream = await self._client.chat.completions.create(**req_kwargs)
+        if not hasattr(stream, "__aiter__") or getattr(stream, "choices", None) is not None:
+            parsed = self._parse_completion_response(stream, streaming=False, model=model)
+            reasoning_text = str(parsed.get("response", {}).get("reasoning") or "")
+            content_text = str(parsed.get("message", {}).get("content") or "")
+            if reasoning_text:
+                yield {"type": "reasoning", "text": reasoning_text}
+            if content_text:
+                yield {"type": "token", "text": content_text}
+            yield {"type": "done", **parsed}
+            return
         content_chunks: list[str] = []
         reasoning_chunks: list[str] = []
         tool_acc: dict[int, dict[str, Any]] = {}
@@ -655,8 +933,7 @@ class OpenAICompatibleProvider(ILLMProvider):
 
         full_content = "".join(content_chunks)
         full_reasoning = "".join(reasoning_chunks)
-        if not finish_reason:
-            finish_reason = "tool_calls" if tool_calls else "stop"
+        finish_reason = _normalize_finish_reason(finish_reason, tool_calls)
 
         usage = (
             _extract_usage_dict(usage_obj, self._provider_name, streaming=True)
@@ -731,7 +1008,19 @@ class AnthropicProvider(ILLMProvider):
         **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         req_kwargs = self._build_request_kwargs(model, messages, temperature, **kwargs)
-        async with self._client.messages.stream(**req_kwargs) as stream:
+        stream_fn = getattr(self._client.messages, "stream", None)
+        stream_cm = stream_fn(**req_kwargs) if callable(stream_fn) else None
+        if stream_cm is None or not hasattr(stream_cm, "__aenter__"):
+            parsed = await self.complete_rich(model, messages, temperature=temperature, **kwargs)
+            reasoning_text = str(parsed.get("response", {}).get("reasoning") or "")
+            content_text = str(parsed.get("message", {}).get("content") or "")
+            if reasoning_text:
+                yield {"type": "reasoning", "text": reasoning_text}
+            if content_text:
+                yield {"type": "token", "text": content_text}
+            yield {"type": "done", **parsed}
+            return
+        async with stream_cm as stream:
             async for event in stream:
                 ev_type = getattr(event, "type", "")
                 if ev_type == "content_block_delta":
@@ -848,7 +1137,9 @@ class AnthropicProvider(ILLMProvider):
         content = "".join(text_parts)
         reasoning = "".join(reasoning_parts)
         stop_reason = _safe_str(resp, "stop_reason")
-        finish_reason = "tool_calls" if stop_reason == "tool_use" or tool_calls else (stop_reason or "stop")
+        finish_reason = _normalize_finish_reason(
+            "tool_calls" if stop_reason == "tool_use" else (stop_reason or "stop"), tool_calls
+        )
         usage = _extract_usage_dict(getattr(resp, "usage", None), self._provider_name, streaming=streaming)
         return _build_llm_output(
             content=content,
@@ -922,9 +1213,9 @@ class LLM_Task_Operator(IOperator):
 
     Outputs:
         message: Structured assistant message dict (destructure: .content,
-                 .reasoning, .tool_calls, .has_tool_calls)
+                 .reasoning, .tool_calls)
         response: Full structured response object (content, reasoning,
-                  tool_calls, has_tool_calls, message, finish_reason, usage)
+                  tool_calls, message, finish_reason, usage)
         error: Structured error info (if failed)
 
     Config:
@@ -933,7 +1224,7 @@ class LLM_Task_Operator(IOperator):
         max_tokens: Maximum completion tokens
         top_p: Nucleus sampling parameter
         system_prompt: System prompt for the conversation
-        stream: Enable streaming responses (default: false)
+        stream: Enable streaming responses (default: true)
         providers: List of providers for fallback (default: ["openai", "deepseek"])
         thinking: Thinking mode ("auto" | "on" | "off", or boolean)
         thinking_effort: Reasoning effort ("minimal" | "low" | "medium" | "high" | "xhigh")
@@ -972,7 +1263,7 @@ class LLM_Task_Operator(IOperator):
             Port(
                 name="message",
                 type="object",
-                description="Assistant message (.content, .reasoning, .tool_calls, .has_tool_calls)",
+                description="Assistant message (.content, .reasoning, .tool_calls)",
             ),
             Port(name="response", type="object", description="Full structured LLM response"),
             Port(name="error", type="object", description="Error info if request failed"),
@@ -1041,11 +1332,17 @@ class LLM_Task_Operator(IOperator):
         """
         Execute LLM inference with streaming, tool calling, thinking control, and provider fallback.
         """
+        if context.get("_dry_run"):
+            out = _build_llm_output(content="", finish_reason="stop")
+            out["message"] = None
+            out["response"]["message"] = None
+            return out
+
         config = _get_llm_config()
         messages = inputs.get("messages", [])
         node_config = context.get("_node_config", {})
 
-        stream_enabled = bool(node_config.get("stream", False))
+        stream_enabled = bool(node_config.get("stream", True))
         providers = self._get_provider_order(node_config)
         configured_model = node_config.get("model") or context.get("_llm_model")
         system_prompt = node_config.get("system_prompt", "")
@@ -1062,8 +1359,10 @@ class LLM_Task_Operator(IOperator):
 
         # Resolve tools from input port or node config
         tools_spec = inputs.get("tools")
-        if tools_spec is None:
+        if tools_spec is None or tools_spec == "":
             tools_spec = node_config.get("tools")
+            if tools_spec is None or tools_spec == "":
+                tools_spec = node_config.get("tool_schema") or node_config.get("tool_schemas")
         resolved_tools = resolve_tool_schemas(
             tools_spec,
             plugin_manager=context.get("_plugin_manager"),
@@ -1108,6 +1407,7 @@ class LLM_Task_Operator(IOperator):
                     raw_thinking = context.get("_llm_thinking")
                 if raw_thinking is None:
                     raw_thinking = provider_config.get("thinking")
+                raw_thinking_str = str(raw_thinking).strip().lower() if isinstance(raw_thinking, str) else ""
                 thinking = _normalize_thinking_mode(raw_thinking)
 
                 raw_effort = (
@@ -1117,6 +1417,11 @@ class LLM_Task_Operator(IOperator):
                 )
                 if raw_effort is None:
                     raw_effort = provider_config.get("thinking_effort")
+                # Gracefully handle effort shorthand written in `thinking` (e.g. "medium")
+                if raw_thinking_str in _EFFORT_LEVELS and raw_thinking_str != "none":
+                    thinking = "on"
+                    if raw_effort is None:
+                        raw_effort = raw_thinking_str
                 thinking_effort = _normalize_thinking_effort(raw_effort)
                 if thinking_effort == "none" and thinking == "auto":
                     thinking = "off"
@@ -1156,7 +1461,7 @@ class LLM_Task_Operator(IOperator):
 
                 tool_choice = node_config.get("tool_choice")
                 parallel_tool_calls = node_config.get("parallel_tool_calls")
-                response_format = node_config.get("response_format")
+                response_format = _normalize_response_format(node_config.get("response_format"))
 
                 if provider == "anthropic" and not base_url:
                     anth_client = self._get_anthropic_client(api_key)
@@ -1189,7 +1494,6 @@ class LLM_Task_Operator(IOperator):
 
                 client = self._get_client(provider=provider, base_url=base_url, api_key=api_key)
                 adapter = OpenAICompatibleProvider(client, provider_name=provider)
-                api_messages = _prepare_openai_messages(base_api_messages, dialect=dialect)
 
                 req_kwargs: dict[str, Any] = {}
                 if max_tokens is not None:
@@ -1222,6 +1526,29 @@ class LLM_Task_Operator(IOperator):
                     req_kwargs["reasoning_effort"] = temp_holder["reasoning_effort"]
                 if "extra_body" in temp_holder:
                     req_kwargs["extra_body"] = temp_holder["extra_body"]
+
+                resolved_extra = req_kwargs.get("extra_body")
+                resolved_thinking = resolved_extra.get("thinking") if isinstance(resolved_extra, dict) else None
+                thinking_enabled = (
+                    isinstance(resolved_thinking, dict) and resolved_thinking.get("type") == "enabled"
+                ) or (dialect == "deepseek" and thinking != "off" and "reasoner" in effective_model.lower())
+                api_messages = _prepare_openai_messages(
+                    base_api_messages,
+                    dialect=dialect,
+                    thinking_enabled=thinking_enabled,
+                )
+
+                oc_headers = _opencode_headers(
+                    provider,
+                    base_url,
+                    session_id=getattr(context, "session_id", None),
+                    execution_id=getattr(context, "execution_id", None),
+                )
+                if oc_headers:
+                    merged_headers = dict(req_kwargs.get("extra_headers") or {})
+                    for hk, hv in oc_headers.items():
+                        merged_headers.setdefault(hk, hv)
+                    req_kwargs["extra_headers"] = merged_headers
 
                 if stream_enabled:
                     return await self._collect_stream(

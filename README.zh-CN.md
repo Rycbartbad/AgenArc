@@ -9,7 +9,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/agenarc?color=blue)](https://pypi.org/project/agenarc/)
 [![Python](https://img.shields.io/pypi/pyversions/agenarc)](https://pypi.org/project/agenarc/)
 [![License](https://img.shields.io/github/license/Rycbartbad/AgenArc)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-785%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
+[![Tests](https://img.shields.io/badge/tests-900%20passed-brightgreen)](https://github.com/Rycbartbad/AgenArc)
 
 </div>
 
@@ -31,7 +31,7 @@
 
 ```
 ╔══════════════════════════════════════════════════════════════════════════════════╗
-║                        AgenArc v0.7  ·  分层智能体图架构                         ║
+║                        AgenArc v0.8  ·  分层智能体图架构                         ║
 ╠══════════════════════════════════════════════════════════════════════════════════╣
 ║                                                                                  ║
 ║  ┌──────────────────┐  ┌──────────────────────────┐  ┌────────────────────────┐  ║
@@ -73,7 +73,7 @@
 | **插件体系** | 支持 Python / C++ / External（stdio / HTTP），原子热重载与事件插件（按用户/群会话隔离） |
 | **可视化 IDE** | Web Studio —— 图画布编辑、文件树编辑器、语法高亮、Context 面板与 Trace 瀑布流 |
 | **子图嵌套** | `SubGraph` 节点嵌入子 `.agrc` 包 —— 独立上下文、自动端口解析、打包自动嵌入 |
-| **统一 SDK & CLI** | `AgentRuntime` Python 门面与 `run` / `shell` / `serve` / `validate` / `info` / `pack` / `visualize` / `init` |
+| **统一 SDK & CLI** | `AgentRuntime` Python 门面与目标优先 CLI（`--tui` / `--gui` / `-i` / `--serve`）+ `new` / `validate` / `info` / `pack` / `init` / `models` |
 
 ## 节点类型
 
@@ -82,15 +82,16 @@
 | `SubGraph` | 嵌入并执行独立上下文的子 `.agrc` 资产包 | 自动解析：子图 Trigger 输出 → 输入；子图终端节点输出 → 输出 |
 | `Trigger` | 图执行入口，标准化输入与事件元数据 | — → `payload`, `meta`（支持 `meta.source`、`meta.user_id` 等解构） |
 | `LLM_Task` | 大模型推理（Tool Call、Thinking 控制与多 Provider 降级） | `messages`, `tools` → `message`, `response`, `error`（支持 `message.content`、`.reasoning`、`.tool_calls`、`.has_tool_calls` 解构） |
-| `Tool_Executor` | 执行插件、内置算子或沙箱脚本工具调用 | `tool_calls` → `tool_messages`, `results`, `success`, `error` |
 | `Router` | 条件分支与循环控制（未选中专属分支自动 `SKIPPED`） | `input` → 动态输出端口 |
 | `Join` | 并行分支汇聚（`merge` / `concat` / `first` / `last`） | 动态入边 → `output` |
-| `Memory_I/O` | KV 存储（支持事务与持久化检查点） | `key`, `value` → `value`, `success` |
+| `Storage` | 持久化磁盘 KV 存储（多作用域、TTL 与事务） | `key`, `value`, `default` → `value`, `success` |
 | `Script_Node` | 内联 Python 表达式/语句执行（3 级信任沙箱） | `input` → `result`, `success`, `error` |
-| `Prompt_Builder` | 多轮对话与工具历史管理（强制角色交替） | `user`, `assistant`, `tool_results` → `messages` |
+| `Prompt_Builder` | 按会话隔离的多轮历史管理（支持单节点 ReAct 重入） | `user`, `assistant`, `tool_results` → `messages` |
+| `Message_Filter` | 零代码消息历史过滤（按轮次剥离思维链、裁剪轮数、截断工具输出） | `messages` → `messages` |
+| `String_Op` | 零代码字符串处理（`trim`、`replace`、正则提取、`split`/`join`、模板、切片、JSON 编解码） | `text`, `extra` → `result`, `matched`, `length` |
+| `Context` | 统一平坦内存 `ctx` 操作节点（点路径与负索引寻址，SubGraph 自动挂载） | `key`, `value`, `default` → `value`, `success` |
 | `Log` | 日志输出并透传数据 | `message`, `data` → `message`, `data` |
-| `Context_Set` | 写入全局执行上下文 | `key`, `value` → `success` |
-| `Context_Get` | 读取全局执行上下文 | `key`, `default` → `value` |
+| `Display` | 统一 v1.0 UI 渲染终端（仅 `steps` 的干净 `DisplayEnvelope`、支持自定义 Chat UI、自动汇总运行错误） | `data`, `view`, `content`, `reasoning`, `tool_calls`, `tool_results`, `session_name`, `history`, `usage`, `attachments`, `sources`, `suggestions`, `error`, `meta` → `display`, `content` |
 | `Asset_Reader` | 通过 VFS 读取资产包文件 | `path`, `encoding` → `content`, `metadata`, `success` |
 | `Asset_Writer` | 通过 VFS 原子创建/更新/删除资产包文件 | `path`, `content`, `operation` → `success`, `path`, `error` |
 | `Runtime_Reload` | 运行时热重载插件与脚本扫描 | `target` → `success`, `reloaded_scripts`, `error` |
@@ -105,16 +106,19 @@ pip install agenarc
 
 ```bash
 # 运行对话 Agent
-agenarc run examples/my_first_agent.agrc --input '{"payload":"Hello!"}'
+agenarc examples/pi.agrc -i "Hello!"
 
 # 交互式 REPL
-agenarc shell examples/my_first_agent.agrc
+agenarc examples/pi.agrc --tui
 
 # 启动后台事件服务（如 QQ 机器人 / 热键助手）
-agenarc serve examples/euchea.agrc
+agenarc examples/euchea.agrc --serve
 
 # 打开 Web 可视化编辑器
-agenarc visualize examples/my_first_agent.agrc
+agenarc examples/pi.agrc --gui
+
+# 查看已配置的模型服务商与可用模型列表
+agenarc models
 ```
 
 ### Python SDK
@@ -124,7 +128,7 @@ import asyncio
 from agenarc import AgentRuntime
 
 async def main():
-    async with AgentRuntime.open("examples/my_first_agent.agrc") as rt:
+    async with AgentRuntime.open("examples/pi.agrc") as rt:
         result = await rt.run({"payload": "Hello!"})
         print(result.status, result.final_outputs)
 
@@ -135,9 +139,9 @@ asyncio.run(main())
 
 | 示例 | 说明 |
 |------|------|
-| `examples/my_first_agent.agrc` | Agent 最小核心实现（ReAct 框架：Thought → Action → Observation 循环与多轮记忆） |
-| `examples/qq_bot_agent.agrc` | QQ 机器人事件服务（`serve` 模式） |
-| `examples/euchea.agrc` | Alt+A 热键触发 PDF → C++ 代码生成（`serve` 模式） |
+| `examples/pi.agrc` | Agent 最小核心实现（ReAct 框架：Thought → Action → Observation 循环与多轮记忆） |
+| `examples/qq_bot_agent.agrc` | 现代化 QQ 机器人服务（事件插件 + 会话持久化 `Storage` + `Message_Filter` + `Display` v1.0，`serve` 模式） |
+| `examples/euchea.agrc` | Alt+A 热键触发 PDF → C++ 代码生成（独立 VFS 脚本 + `Display` v1.0，`serve` 模式） |
 
 ---
 
@@ -145,7 +149,7 @@ asyncio.run(main())
 
 ```text
 my_agent.agrc/
-├── manifest.json          # 元数据、VFS 权限、autonomy_level、hot_reload
+├── manifest.json          # v1.0 清单（元数据、permissions、security、limits、runtime）
 ├── flow.json              # 有向图协议定义（nodes + edges）
 ├── prompts/
 │   └── system.pt          # 支持 {{template}} 的提示词文件

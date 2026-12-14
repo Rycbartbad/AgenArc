@@ -137,9 +137,9 @@ class TestRouterOperator:
                 {"id": "trigger_1", "type": "Trigger", "label": "Start"},
                 {
                     "id": "set_flag",
-                    "type": "Context_Set",
+                    "type": "Context",
                     "label": "Set Flag",
-                    "config": {"key": "mode", "value": "fast"},
+                    "config": {"mode": "write", "key": "mode", "value": "fast"},
                 },
                 {
                     "id": "router_1",
@@ -197,8 +197,8 @@ class TestJoinOperator:
             "version": "1.0.0",
             "nodes": [
                 {"id": "trigger_1", "type": "Trigger", "label": "Start"},
-                {"id": "set_1", "type": "Context_Set", "label": "Set 1", "config": {"key": "item", "value": "item1"}},
-                {"id": "set_2", "type": "Context_Set", "label": "Set 2", "config": {"key": "item", "value": "item2"}},
+                {"id": "set_1", "type": "Context", "label": "Set 1", "config": {"mode": "write", "key": "item", "value": "item1"}},
+                {"id": "set_2", "type": "Context", "label": "Set 2", "config": {"mode": "write", "key": "item", "value": "item2"}},
                 {"id": "join_1", "type": "Join", "label": "Join", "config": {"strategy": "concat"}},
             ],
             "edges": [
@@ -223,12 +223,12 @@ class TestJoinOperator:
             "version": "1.0.0",
             "nodes": [
                 {"id": "trigger_1", "type": "Trigger", "label": "Start"},
-                {"id": "set_1", "type": "Context_Set", "label": "First", "config": {"key": "order", "value": "first"}},
+                {"id": "set_1", "type": "Context", "label": "First", "config": {"mode": "write", "key": "order", "value": "first"}},
                 {
                     "id": "set_2",
-                    "type": "Context_Set",
+                    "type": "Context",
                     "label": "Second",
-                    "config": {"key": "order", "value": "second"},
+                    "config": {"mode": "write", "key": "order", "value": "second"},
                 },
                 {"id": "join_1", "type": "Join", "label": "Join", "config": {"strategy": "first"}},
             ],
@@ -427,7 +427,7 @@ class TestRouterPruningAndLoops:
         result = await engine.execute({"payload": "start"})
 
         assert result.status == "success"
-        assert engine._state.get_global("count") == 3
+        assert engine._state.get_ctx("count") == 3
         assert result.node_results["end"].status == NodeStatus.COMPLETED
 
     @pytest.mark.asyncio

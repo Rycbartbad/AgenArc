@@ -2,20 +2,42 @@
 
 All notable changes to AgenArc will be documented in this file.
 
+## [Unreleased]
+
+## [0.8.2] - 2026-12-14
+
+### Added
+- **Unified Display Protocol v1.0 (`agenarc/protocol/display.py`)**: clean, versioned `DisplayEnvelope` with 10 canonical top-level keys (`schema_version`, `type`, `node_id`, `status`, `view`, `session`, `message`, `history`, `data`, `meta`) and `steps`-only `message` (zero legacy top-level aliases or flat `reasoning`/`tool_calls`/`tool_results` duplicates).
+- **Decoupled Chat UI Bridge (`window.AgenArcChat`)**: pluggable Chat UI architecture supporting custom JS renderers (`ui/chat.js`), sandboxed iframe HTML UIs (`ui/chat.html` via `postMessage`), and `manifest.json` (`ui.chat`) discovery via `GET /api/chat-ui/config` and `GET /api/bundle-ui/{subpath}`.
+- **Session Dry-Run History & Management**: `dry_run` empty execution (`POST /api/sessions/history`) plus inline session rename/delete (`POST /api/sessions/rename`, `POST /api/sessions/delete`) with `_session.json` persistence.
+- **`String_Op` Built-in Operator (`agenarc/operators/string_op.py`)**: zero-code string manipulation (`trim`, `replace`, `regex_extract`, `regex_findall`, `split`, `join`, `concat`, `template`, `slice`, `lower`, `upper`, `contains`, `startswith`, `endswith`, `truncate`, `json_parse`, `json_stringify`) with `text`, `extra` → `result`, `matched`, `length`.
+- **Auto Session Title Fallback**: `Display` falls back to the first 20 characters of the initial user input when no explicit `session_name` is wired, persisting to `_session.json`.
+- **Provider & Model Discovery (`agenarc models`, `GET /api/llm/providers`, `GET /api/llm/models`)**: `Config.list_providers()` and `fetch_provider_models()` with Web Studio Inspector editable comboboxes for `LLM_Task.provider` and `LLM_Task.model`, plus OpenCode Go (`x-opencode-client`, `x-opencode-session`) header injection.
+
+### Changed
+- **Target-First CLI (`agenarc <agent.agrc> [--tui | --gui | -i <input> | --serve]`)**: removed legacy `run`/`shell`/`visualize`/`serve` subcommands in favor of unified target-first execution with mutually exclusive `--tui`, `--gui` (`-H`, `-p`, `--no-open`), `-i/--input` (plain text, JSON, `@file`, `--json`, `--dry-run`, piped stdin), `--serve`, and `-s/--session`.
+- **`Display_Operator` (`agenarc/operators/display.py`)**: added unified `data` and `view` input ports, simplified output envelope to clean v1.0 `steps`-only format, and updated Web Studio Chat renderer (`panels.js`) to render per-step reasoning and tool calls chronologically from `message.steps`.
+- **`Prompt_Builder` Default Unbounded History**: changed default `max_history` from `100` to `0` (unlimited unless explicitly set > 0) in `prompt_builder.py` and `schema_export.py`.
+- **`LLM_Task` Default Inspector Config**: updated `defaultConfig` in `schema_export.py` and `state.js` (`deepseek` / `deepseek-flash`, `max_tokens: 384000`, `thinking: on`, `prompts/system.pt`, `scripts/tools.py`).
+
+### Fixed
+- **DeepSeek Thinking Mode `reasoning_content`**: automatically backfill `"reasoning_content": ""` on active-turn `assistant` messages (after the last `user` message) when missing in DeepSeek thinking mode (`llm.py`).
+- **`examples/pi.agrc` Compaction & Recoverable Length Handling**: support safe `assistant` boundaries in `compact_guard.py` for single-turn tool loops and `user`-less histories, plus single-attempt overflow compaction on `isRecoverableLength`.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added
 - **Unified `AgentRuntime` & `ExecutionHook` SDK**: async context manager facade in `agenarc.runtime` with `ExecutionHook` observability (`on_token_chunk`, `on_reasoning_chunk`, node/execution lifecycle).
-- **Explicit Graph Tool Orchestration (`Tool_Executor` & `tool_schema.py`)**: `ToolExecutorOperator` executing `tool_calls` against plugins, built-in operators, sandboxed scripts, and runtime handlers, paired with normalized tool schema generation.
+- **Single-File Tool & Script Orchestration (`Script_Node` `@tool` & `tool_schema.py`)**: static OpenAI tool schema extraction from `agrc://scripts/*.py` (`@tool` functions with type hints & docstrings) paired with `Script_Node` automatic `tool_calls` dispatch.
 - **LLM Tool Calling & Thinking Dialects**: `LLM_Task_Operator` v2.0 with OpenAI & Anthropic providers, streaming `delta.tool_calls` assembly, `thinking` (`auto`/`on`/`off`), `thinking_effort` (`none`..`xhigh`), `thinking_budget`, and provider dialects (`openai`, `anthropic`, `deepseek`, `qwen`, `openrouter`, `gemini`, `ollama`).
 - **Port Destructuring (`message.content`, `meta.user_id`, etc.)**: engine, `JoinOperator`, and `GraphTraversal.validate` resolution of dotted subfield paths plus virtual assistant `message` helpers (`content`, `reasoning`, `tool_calls`, `has_tool_calls`).
-- **Minimal ReAct Core Example (`examples/my_first_agent.agrc`) & `examples/tool_agent.agrc`**: Thought → Action → Observation loop with multi-turn session history.
+- **Minimal ReAct Core Example (`examples/my_first_agent.agrc`)**: Thought → Action → Observation loop with multi-turn session history.
 - **Modularized Web Studio UI**: visual `Destructure` unpack nodes (drag output port to empty canvas, pure data edges compiled cleanly to dotted `sourcePort`s), DFS cycle-aware topological auto-layout, transitive-reduced control edges, and bundle/graph API split (`graph_api.py`, `bundle_api.py`, `http_utils.py`).
 
 ### Changed
 - **Simplified Ports & Contracts**: `Trigger` outputs simplified to `payload` + `meta`; `LLM_Task` outputs simplified to `message`, `response`, `error`; `Prompt_Builder` unified to `user`, `assistant`, `tool_results`.
 - **Router Multi-Round Loop & Branch Pruning**: forward-branch loop re-entry, monotonic `_port_write_seq` precedence for converging edges, and `max_iterations` enforcement.
-- **Documentation & Tests**: reorganized bilingual docs (`docs/en/`, `docs/zh/`, `README.zh-CN.md`), updated examples (`qq_bot_agent.agrc`, `euchea.agrc`), and expanded unit/integration suite (`827 passed`).
+- **Documentation & Tests**: reorganized bilingual docs (`docs/en/`, `docs/zh/`, `README.zh-CN.md`), updated examples (`qq_bot_agent.agrc`, `euchea.agrc`), and expanded unit/integration suite (`855 passed`).
 
 ### Fixed
 - Fixed Studio `/api/graph` & `persist_graph` failing with `Object of type Condition is not JSON serializable` on `Router` nodes, plus parsed incoming `Router` dicts back into `Condition` objects.

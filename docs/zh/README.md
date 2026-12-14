@@ -8,7 +8,7 @@
 
 | 文档 | 说明 |
 |---|---|
-| [Agent 开发完全指南](agents.md) | `.agrc` 资产包结构、`manifest.json` 权限模型、`flow.json` DSL、14 种内置节点、模板语法、VFS 协议与事件插件 |
+| [Agent 开发完全指南](agents.md) | `.agrc` 资产包结构、`manifest.json` 权限模型、`flow.json` DSL、16 种内置节点、模板语法、VFS 协议与事件插件 |
 | [插件系统开发指南](plugins.md) | Python / C++ / External (stdio / HTTP) 算子插件开发、`agenarc.json` 清单规范与热重载机制 |
 | [示例 Agents](../../examples/README.md) | 可直接运行的对话、QQ 机器人与热键自动化示例 |
 | [中文 README](../../README.zh-CN.md) | 项目总览、架构图、快速开始、Python SDK 与 CLI 参考 |

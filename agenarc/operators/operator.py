@@ -127,3 +127,28 @@ class IOperator(ABC):
         Use for cleanup (e.g., closing connections, releasing resources).
         """
         pass
+
+    def get_ui_metadata(self) -> dict[str, Any]:
+        """
+        Optional UI metadata for Web Studio (category, badge, icon, color, dynamic).
+
+        Subclasses can override this so newly registered operators appear
+        automatically in the Studio palette without editing frontend code.
+        """
+        return {}
+
+    def get_config_schema(self) -> dict[str, Any]:
+        """
+        Optional config field schema for Web Studio Inspector.
+
+        Maps config key -> field metadata dict (type, default, description,
+        widget, options/suggestions, multiline).
+        """
+        return {}
+
+    def get_port_subfields(self) -> dict[str, list[dict[str, str]]]:
+        """
+        Optional subfield descriptors for structured output ports
+        (e.g. {"message": [{"name": "content", "type": "string", "desc": "..."}]}).
+        """
+        return {}

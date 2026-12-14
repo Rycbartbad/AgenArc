@@ -183,9 +183,9 @@ class Asset_Writer_Operator(IOperator):
             return {"success": False, "path": vfs_path, "error": str(e)}
 
     def _is_immutable(self, vfs_path: str, context: ExecutionContext) -> bool:
-        """Check if path is in immutable_nodes list."""
-        immutable_nodes = context.get("_immutable_nodes", [])
-        return vfs_path in immutable_nodes
+        """Check if path is in security.immutable_paths."""
+        immutable_paths = context.get("_immutable_paths", [])
+        return vfs_path in immutable_paths
 
 
 class Runtime_Reload_Operator(IOperator):

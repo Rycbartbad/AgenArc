@@ -13,6 +13,7 @@ from agenarc.cli.__main__ import (
     command_info,
     command_run,
     command_validate,
+    create_agent_parser,
     create_parser,
     main,
     print_error,
@@ -21,7 +22,7 @@ from agenarc.cli.__main__ import (
 
 
 class TestCreateParser:
-    """Tests for create_parser."""
+    """Tests for create_parser and create_agent_parser."""
 
     def test_create_parser(self):
         """Test parser creation."""
@@ -30,10 +31,9 @@ class TestCreateParser:
         assert parser.prog == "agenarc"
 
     def test_parse_run_command(self):
-        """Test parsing run command."""
-        parser = create_parser()
-        args = parser.parse_args(["run", "test.json"])
-        assert args.command == "run"
+        """Test parsing target-first agent execution."""
+        parser = create_agent_parser()
+        args = parser.parse_args(["test.json"])
         assert args.file == Path("test.json")
 
     def test_parse_validate_command(self):
@@ -51,21 +51,21 @@ class TestCreateParser:
         assert args.file == Path("test.json")
 
     def test_parse_run_with_mode(self):
-        """Test parsing run command with mode."""
-        parser = create_parser()
-        args = parser.parse_args(["run", "test.json", "--mode", "sync"])
+        """Test parsing agent execution with mode."""
+        parser = create_agent_parser()
+        args = parser.parse_args(["test.json", "--mode", "sync"])
         assert args.mode == "sync"
 
     def test_parse_run_with_input(self):
-        """Test parsing run command with input."""
-        parser = create_parser()
-        args = parser.parse_args(["run", "test.json", "-i", '{"key": "value"}'])
+        """Test parsing agent execution with input."""
+        parser = create_agent_parser()
+        args = parser.parse_args(["test.json", "-i", '{"key": "value"}'])
         assert args.input == '{"key": "value"}'
 
     def test_parse_run_with_verbose(self):
-        """Test parsing run command with verbose."""
-        parser = create_parser()
-        args = parser.parse_args(["run", "test.json", "-v"])
+        """Test parsing agent execution with verbose."""
+        parser = create_agent_parser()
+        args = parser.parse_args(["test.json", "-v"])
         assert args.verbose is True
 
 
@@ -76,13 +76,15 @@ class TestPrintFunctions:
         """Test print_error outputs to stderr."""
         print_error("Test error message")
         captured = capsys.readouterr()
-        assert "ERROR: Test error message" in captured.err
+        assert "ERR" in captured.err
+        assert "Test error message" in captured.err
 
     def test_print_success(self, capsys):
         """Test print_success outputs to stdout."""
         print_success("Test success message")
         captured = capsys.readouterr()
-        assert "SUCCESS: Test success message" in captured.out
+        assert "OK" in captured.out
+        assert "Test success message" in captured.out
 
 
 class TestCommandValidate:
@@ -168,7 +170,7 @@ class TestCommandRun:
             )
         )
 
-        result = command_run(protocol_file, input_json="not valid json{{")
+        result = command_run(protocol_file, input_json="{not valid json{{")
 
         assert result == 1
         captured = capsys.readouterr()
@@ -191,11 +193,9 @@ class TestMain:
         assert "commands" in captured.out.lower()
 
     def test_main_unknown_command(self, capsys):
-        """Test main with unknown command shows help."""
-        # unknown_command is treated as a positional file argument, not a subcommand
-        # So this triggers the argparse error
+        """Test main with unknown flag triggers argparse exit cleanly."""
         with pytest.raises(SystemExit):
-            main(["unknown_command"])
+            main(["unknown_command", "--unknown-flag"])
 
     def test_main_validate_command(self, tmp_path, capsys):
         """Test main with validate command."""
@@ -325,3 +325,56 @@ class TestExtractAgrc:
         result2 = _extract_agrc(agrc_file)
 
         assert result1 == result2
+
+
+class TestParseCliInput:
+    """Tests for _parse_cli_input JSON payload wrapping and @file loading."""
+
+    def test_plain_text_wrapped_as_payload(self):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        assert _parse_cli_input("hello world") == {"payload": "hello world"}
+
+    def test_empty_input_returns_empty_dict(self):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        assert _parse_cli_input(None) == {}
+        assert _parse_cli_input("") == {}
+        assert _parse_cli_input("{}") == {}
+
+    def test_bare_json_object_wrapped_as_payload(self):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        assert _parse_cli_input('{"binary": "/tmp/a", "goal": "test"}') == {
+            "payload": {"binary": "/tmp/a", "goal": "test"}
+        }
+
+    def test_at_file_bare_json_object_wrapped_as_payload(self, tmp_path):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        task_file = tmp_path / "task.json"
+        task_file.write_text('{"binary": "/tmp/a", "primitives": ["uaf"]}', encoding="utf-8")
+
+        assert _parse_cli_input(f"@{task_file}") == {"payload": {"binary": "/tmp/a", "primitives": ["uaf"]}}
+
+    def test_explicit_payload_and_event_objects_preserved(self, tmp_path):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        wrapped_file = tmp_path / "wrapped.json"
+        wrapped_file.write_text('{"payload": {"x": 1}, "meta": {"src": "cli"}}', encoding="utf-8")
+        assert _parse_cli_input(f"@{wrapped_file}") == {
+            "payload": {"x": 1},
+            "meta": {"src": "cli"},
+        }
+
+        event_obj = '{"source": "qq", "message": "ping", "user_id": 42}'
+        assert _parse_cli_input(event_obj) == {"source": "qq", "message": "ping", "user_id": 42}
+
+    def test_bare_json_preserves_session_id(self):
+        from agenarc.cli.commands.run import _parse_cli_input
+
+        assert _parse_cli_input('{"session_id": "s1", "goal": "x"}') == {
+            "payload": {"session_id": "s1", "goal": "x"},
+            "session_id": "s1",
+        }
+        assert _parse_cli_input('{"session_id": "s1"}') == {"session_id": "s1"}

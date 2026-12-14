@@ -4,9 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AgenArc Studio</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Roboto:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Roboto:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <link rel="stylesheet" href="/static/styles.css">
@@ -17,87 +18,172 @@
 <div class="ctx-menu" id="ctxMenu"></div>
 <div class="md-menu" id="mdMenuPortal"></div>
 
-<!-- Top Studio Toolbar -->
+<!-- Quick-Add Node Search Menu (Right-click empty canvas) -->
+<div class="quick-add-menu" id="quickAddMenu" onclick="event.stopPropagation()">
+  <input id="quickAddInp" class="palette-search" style="padding:7px 10px;" type="text" placeholder="Search nodes..." oninput="renderQuickAddList()" onkeydown="onQuickAddKey(event)">
+  <div class="quick-add-list" id="quickAddList"></div>
+</div>
+
+<!-- Top Material 3 App Bar (Fixed 3-column grid: zero layout shift across views) -->
 <header class="studio-header">
-  <div class="toolbar-group">
+  <div class="toolbar-group header-left">
     <div class="brand-title">
-      <i class="fas fa-diagram-project" style="color:var(--blue);"></i>
+      <svg class="brand-logo" width="28" height="28" viewBox="4 6 56 52" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="studio-brand-arc" x1="20%" y1="10%" x2="85%" y2="95%">
+            <stop offset="0%" stop-color="#B2F5FF" />
+            <stop offset="30%" stop-color="#3EB6FF" />
+            <stop offset="68%" stop-color="#7E85F2" />
+            <stop offset="100%" stop-color="#C686FA" />
+          </linearGradient>
+        </defs>
+        <path d="M 11 46.5 C 21 46.5, 25.5 34, 34.5 15 L 51 49.5" fill="none" stroke="url(#studio-brand-arc)" stroke-width="6.5" stroke-linecap="butt" stroke-linejoin="bevel" />
+        <circle cx="34.5" cy="41.5" r="5.2" fill="currentColor" />
+      </svg>
       <span>AgenArc</span>
-      <span class="brand-badge">STUDIO</span>
     </div>
-    <span class="toolbar-sep"></span>
-    <button class="btn btn-icon" id="btnUndo" title="Undo (Ctrl+Z)" onclick="undo()" disabled><i class="fas fa-rotate-left"></i></button>
-    <button class="btn btn-icon" id="btnRedo" title="Redo (Ctrl+Shift+Z)" onclick="redo()" disabled><i class="fas fa-rotate-right"></i></button>
-    <span class="toolbar-sep"></span>
-    <button class="btn btn-tonal btn-sm" title="Sync graph from backend" onclick="syncWithBackend()"><i class="fas fa-sync"></i> Sync</button>
-    <button class="btn btn-tonal btn-sm" title="Validate graph protocol" onclick="validateGraph()"><i class="fas fa-check-double" style="color:var(--cyan);"></i> Validate</button>
-    <button class="btn btn-tonal btn-sm" title="Auto-layout nodes" onclick="autoLayout()"><i class="fas fa-wand-magic-sparkles"></i> Layout</button>
   </div>
 
-  <div class="toolbar-group">
-    <button type="button" id="execModeSelect" class="md-select-btn md-select-pill" title="Execution mode" onclick="event.stopPropagation();openExecModeMenu(this)">
-      <span class="md-select-label" id="execModeLabel">mode: async</span>
-      <i class="fas fa-chevron-down md-select-caret"></i>
+  <!-- Primary 3-View Switcher (Always centered) -->
+  <nav class="view-switcher" aria-label="Views">
+    <button type="button" class="view-tab active" id="navChat" onclick="switchMainView('chat')">
+      <i class="fas fa-wand-magic-sparkles"></i> Chat
     </button>
-    <button class="btn btn-primary btn-sm" id="btnRun" title="Run graph (r)" onclick="runGraph()"><i class="fas fa-play"></i> Run</button>
-    <button class="btn btn-tonal btn-sm" title="Configure & run with custom JSON payload" onclick="openRunModal()"><i class="fas fa-sliders"></i> Payload</button>
-    <button class="btn btn-danger btn-sm" id="btnStop" title="Stop execution" onclick="stopExecution()" disabled><i class="fas fa-stop"></i> Stop</button>
-    <button class="btn btn-sm" id="btnServe" title="Toggle event plugin service mode" onclick="toggleServe()"><i class="fas fa-satellite-dish"></i> Serve</button>
-  </div>
+    <button type="button" class="view-tab" id="navGraph" onclick="switchMainView('graph')">
+      <i class="fas fa-diagram-project"></i> Graph
+    </button>
+    <button type="button" class="view-tab" id="navContext" onclick="switchMainView('context')">
+      <i class="fas fa-sitemap"></i> Context
+    </button>
+  </nav>
 
-  <div class="toolbar-group">
-    <button class="btn btn-icon" title="Toggle Dark/Light Theme" onclick="toggleTheme()"><i id="themeIcon" class="fas fa-sun"></i></button>
-    <button class="btn btn-icon" title="Keyboard Shortcuts (?)" onclick="openShortcutsModal()"><i class="fas fa-keyboard"></i></button>
+  <div class="toolbar-group header-right">
+    <button class="btn btn-primary btn-sm" id="btnRun" title="Run (r)" onclick="runGraph()"><i class="fas fa-play"></i> Run</button>
+    <button class="btn btn-danger btn-sm" id="btnStop" title="Stop" onclick="stopExecution()" style="display:none;"><i class="fas fa-stop"></i> Stop</button>
+    <button class="btn btn-icon" title="Theme" onclick="toggleTheme()"><i id="themeIcon" class="fas fa-sun"></i></button>
+    <button class="btn btn-icon" id="btnMoreMenu" title="More" onclick="event.stopPropagation();openStudioMoreMenu(this)"><i class="fas fa-ellipsis-vertical"></i></button>
   </div>
 </header>
 
-<div class="workspace">
-  <!-- Left Sidebar: Palette & Bundle Files -->
-  <aside class="sidebar sidebar-left">
-    <div class="sidebar-tabs">
-      <div class="tab-group" style="width:100%;">
-        <button id="tabNodesBtn" class="tab-btn active" style="flex:1;justify-content:center;" onclick="switchLeftTab('nodes')">
-          <i class="fas fa-cubes"></i> Nodes
-        </button>
-        <button id="tabFilesBtn" class="tab-btn" style="flex:1;justify-content:center;" onclick="switchLeftTab('files')">
-          <i class="fas fa-folder-tree"></i> Files
-        </button>
+<!-- ═══════════════════════════════════════════════════════
+     VIEW 1: CHAT (Gemini Web-Style Full-Stage View)
+     ═══════════════════════════════════════════════════════ -->
+<section class="main-view active" id="viewChat">
+  <div class="chat-layout">
+    <aside class="chat-sidebar" id="chatSidebar">
+      <button type="button" class="new-chat-btn" onclick="createNewChatSession()">
+        <i class="fas fa-plus"></i> 新对话
+      </button>
+      <div class="chat-session-list" id="chatSessionList"></div>
+    </aside>
+
+    <div class="chat-main" id="chatMain">
+      <canvas id="chatShaderCanvas" class="chat-shader-bg"></canvas>
+      <div class="chat-topbar">
+        <div class="flex items-center gap-2">
+          <button type="button" class="btn btn-icon" onclick="toggleChatSidebar()" title="Sidebar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <select id="chatRendererSelect" class="chat-renderer-select" style="display:none;" title="Switch Chat UI Renderer" onchange="window.AgenArcChat && window.AgenArcChat.setRenderer(this.value)"></select>
+        </div>
       </div>
+
+      <div id="chatDropOverlay" class="chat-drop-overlay" style="display:none;">
+        <div class="chat-drop-card">
+          <i class="fas fa-cloud-arrow-up"></i>
+          <span>松开鼠标添加文件</span>
+        </div>
+      </div>
+
+      <div id="chatCustomMount" class="chat-custom-mount" style="display:none;"></div>
+
+      <div class="chat-scroll" id="chatScroll">
+        <div class="chat-column" id="chatColumn"></div>
+      </div>
+
+      <div class="chat-composer-outer">
+        <div class="chat-composer-box" id="chatComposerBox">
+          <div id="chatAttachTray" class="chat-attach-tray" style="display:none;"></div>
+          <input type="file" id="chatFileInput" multiple style="display:none;" onchange="handleChatFileInput(this)">
+          <textarea id="chatInp" class="chat-ta" rows="1" placeholder="输入消息，或直接粘贴 / 拖入文件..." oninput="onChatInput(this)" onkeydown="onChatKey(event)" onpaste="onChatPaste(event)"></textarea>
+          <div class="chat-composer-bar">
+            <div class="flex items-center gap-1">
+              <button type="button" class="chat-attach-btn" id="btnChatAttach" onclick="document.getElementById('chatFileInput').click()" title="添加文件（也可直接粘贴或拖入）">
+                <i class="fas fa-paperclip"></i>
+              </button>
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" class="chat-send-btn" id="btnChatSend" onclick="sendChatMessage()" disabled title="Send">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              </button>
+              <button type="button" class="chat-stop-btn" id="btnChatStop" onclick="stopExecution()" style="display:none;" title="Stop">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════
+     VIEW 2: GRAPH (Full-Height IDE — ActivityBar + Canvas + Inspector)
+     ═══════════════════════════════════════════════════════ -->
+<section class="main-view" id="viewGraph">
+  <nav class="activity-bar" aria-label="Graph Tools">
+    <div class="act-stack">
+      <button type="button" class="act-btn active" id="tabNodesBtn" title="Nodes" onclick="switchLeftTab('nodes')"><i class="fas fa-cubes"></i></button>
+      <button type="button" class="act-btn" id="tabFilesBtn" title="Files" onclick="switchLeftTab('files')"><i class="fas fa-folder-tree"></i></button>
+    </div>
+    <div class="act-stack">
+      <button type="button" class="act-btn" id="btnToggleInspector" title="Inspector" onclick="toggleRightInspector()"><i class="fas fa-sliders-h"></i></button>
+    </div>
+  </nav>
+
+  <!-- Left Collapsible Drawer: Nodes / Files -->
+  <aside class="sidebar sidebar-left" id="leftDrawer">
+    <div class="drawer-hdr">
+      <span id="leftDrawerTitle">Nodes</span>
+      <button type="button" class="btn btn-icon" style="width:24px;height:24px;" onclick="toggleLeftDrawer()" title="Collapse"><i class="fas fa-chevron-left" style="font-size:10px;"></i></button>
     </div>
 
     <div id="nodesWrap" style="display:flex;flex-direction:column;flex:1;min-height:0;">
       <div class="palette-search-wrap">
         <i class="fas fa-search"></i>
-        <input id="paletteSearch" class="palette-search" type="text" placeholder="Search node types..." oninput="renderPalette(this.value)">
+        <input id="paletteSearch" class="palette-search" type="text" placeholder="Search nodes..." oninput="renderPalette(this.value)">
       </div>
       <div id="nodesPanel" class="palette-scroll"></div>
     </div>
 
     <div id="filesWrap" style="display:none;flex-direction:column;flex:1;min-height:0;">
-      <div class="palette-search-wrap flex items-center gap-1.5">
-        <i class="fas fa-search"></i>
-        <input id="fileSearchInput" class="palette-search" type="text" placeholder="Filter bundle files..." oninput="if(S.fileTreeData)renderFileTree(S.fileTreeData)">
-        <button class="btn btn-icon" style="width:26px;height:26px;flex-shrink:0;" title="Refresh files" onclick="refreshFileTree()"><i class="fas fa-rotate"></i></button>
+      <div class="files-toolbar">
+        <div class="files-search-box">
+          <i class="fas fa-search"></i>
+          <input id="fileSearchInput" class="files-search-inp" type="text" placeholder="Filter files..." oninput="if(S.fileTreeData)renderFileTree(S.fileTreeData)">
+        </div>
+        <button type="button" class="files-tb-btn" title="Expand / Collapse all" onclick="toggleAllFileDirs()"><i class="fas fa-angles-down" id="ftToggleAllIcon"></i></button>
+        <button type="button" class="files-tb-btn" title="Refresh" onclick="refreshFileTree()"><i class="fas fa-rotate"></i></button>
       </div>
-      <div class="palette-scroll" style="padding:4px 0;">
-        <div class="file-tree" id="fileTreeRoot"></div>
-      </div>
+      <div class="files-scroll" id="fileTreeRoot"></div>
     </div>
 
     <div class="sidebar-footer">
       <div class="flex justify-between items-center mb-1">
-        <span class="text-[9px] font-bold tracking-wider" style="color:var(--text-dim);">VFS MOUNT</span>
-        <span id="vfsBadge" class="text-[8px] px-1.5 py-0.5 rounded font-bold" style="background:rgba(52,168,83,0.12);color:var(--green);">ACTIVE</span>
+        <span class="text-[12px] font-semibold tracking-wider" style="color:var(--text-dim);">VFS</span>
+        <span id="vfsBadge" class="text-[11.5px] px-2 py-0.5 rounded font-semibold" style="background:color-mix(in srgb, var(--green) 14%, transparent);color:var(--green);">ACTIVE</span>
       </div>
-      <div class="text-[10px] font-mono truncate" style="color:var(--text);"><span id="vfsPath">—</span></div>
-      <div class="text-[10px] mt-1 flex gap-3" style="color:var(--text-dim);">
+      <div class="text-[12.5px] font-mono truncate" style="color:var(--text);"><span id="vfsPath">—</span></div>
+      <div class="text-[12px] mt-1.5 flex gap-3" style="color:var(--text-dim);">
         <span>Nodes: <b id="statN" style="color:var(--text-focus);">0</b></span>
         <span>Edges: <b id="statE" style="color:var(--text-focus);">0</b></span>
       </div>
     </div>
   </aside>
 
-  <!-- Main Canvas -->
+  <!-- Main Canvas (Full Height) -->
   <main class="canvas" id="ca">
     <svg class="svg-layer" id="svgL" width="100%" height="100%">
       <defs>
@@ -108,97 +194,74 @@
       <g id="eg" style="transform-origin:0 0"></g>
     </svg>
     <div id="nc"></div>
+    <div id="marqueeBox" class="marquee-box"></div>
+    <div id="multiSelBar" class="multi-sel-bar"></div>
 
-    <!-- Breadcrumb Bar -->
     <div id="breadcrumbInfo" class="breadcrumb-bar" style="display:none;"></div>
 
-    <!-- Edge Legend -->
     <div class="edge-legend">
       <span style="display:flex;align-items:center;gap:5px;"><svg width="18" height="4"><line x1="0" y1="2" x2="18" y2="2" stroke="var(--orange)" stroke-width="2.5"/></svg> Control</span>
       <span style="display:flex;align-items:center;gap:5px;"><svg width="18" height="4"><line x1="0" y1="2" x2="18" y2="2" stroke="var(--blue)" stroke-width="2" stroke-dasharray="4 3"/></svg> Data</span>
     </div>
 
-    <!-- Canvas Zoom / Fit / Snap Controls -->
-    <div class="canvas-controls" id="canvasControls">
+    <div class="canvas-controls canvas-controls-bottom" id="canvasControls">
       <button class="btn btn-icon" title="Zoom Out" onclick="zoomBy(-0.15)"><i class="fas fa-minus"></i></button>
-      <span class="zoom-readout" id="zoomReadout" title="Click to reset zoom (100%)" style="cursor:pointer;" onclick="resetZoom()">100%</span>
+      <span class="zoom-readout" id="zoomReadout" title="Reset zoom" style="cursor:pointer;" onclick="resetZoom()">100%</span>
       <button class="btn btn-icon" title="Zoom In" onclick="zoomBy(0.15)"><i class="fas fa-plus"></i></button>
       <span class="toolbar-sep"></span>
-      <button class="btn btn-icon" title="Fit to View (0)" onclick="fitView()"><i class="fas fa-expand"></i></button>
-      <button class="btn btn-icon active" id="btnGridSnap" title="Toggle Grid Snap (20px)" onclick="toggleGridSnap()"><i class="fas fa-border-all"></i></button>
+      <button class="btn btn-icon" title="Fit (0)" onclick="fitView()"><i class="fas fa-expand"></i></button>
+      <button class="btn btn-icon active" id="btnGridSnap" title="Grid Snap" onclick="toggleGridSnap()"><i class="fas fa-border-all"></i></button>
     </div>
 
-    <!-- Interactive Minimap -->
-    <div class="minimap-box" id="minimapBox" title="Click or drag to pan">
+    <div class="minimap-box minimap-box-bottom" id="minimapBox" title="Minimap">
       <span class="minimap-label">Minimap</span>
       <canvas id="minimapCanvas" width="168" height="104"></canvas>
     </div>
-
-    <!-- Bottom Collapsible & Resizable Terminal -->
-    <div class="terminal" id="term">
-      <div class="terminal-resize-handle" id="termResizeHandle" title="Drag to resize"><span class="sheet-handle-bar"></span></div>
-      <div class="terminal-header">
-        <div class="flex items-center gap-2">
-          <i class="fas fa-terminal"></i>
-          <span style="font-weight:600;color:var(--text-focus);">AgenArc Shell</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <span class="flex items-center gap-1.5">
-            <span class="w-2 h-2 rounded-full" id="termDot" style="background:var(--text-dim);"></span>
-            <span id="termTxt">disconnected</span>
-          </span>
-          <button class="btn btn-sm" style="padding:1px 6px;" title="Clear terminal" onclick="document.getElementById('logB').innerHTML=''"><i class="fas fa-eraser"></i></button>
-          <button class="btn btn-sm" style="padding:1px 6px;" title="Collapse / Expand" onclick="toggleTerminalCollapse()"><i id="termCollapseIcon" class="fas fa-chevron-down"></i></button>
-        </div>
-      </div>
-      <div class="terminal-body" id="logB"></div>
-      <div class="terminal-input-bar">
-        <span style="color:var(--green);font-size:12px;">❯</span>
-        <input id="termInput" type="text" placeholder="Type payload text, JSON, or /help — Up/Down for history"
-          class="flex-1 bg-transparent border-none outline-none text-[11px]"
-          style="color:var(--text-focus);font-family:var(--font-mono);caret-color:var(--green);width:100%;">
-      </div>
-    </div>
   </main>
 
-  <!-- Right Sidebar: Inspector / Context / Timeline -->
+  <!-- Dedicated Right Inspector -->
+  <div class="right-resizer" id="rightResizer"></div>
   <aside class="sidebar sidebar-right" id="rightPanel">
-    <div class="sidebar-tabs">
-      <div class="tab-group" style="width:100%;">
-        <button id="tabInspector" class="tab-btn active" style="flex:1;justify-content:center;" onclick="switchTab('inspector')">
-          <i class="fas fa-sliders-h"></i> Inspector
-        </button>
-        <button id="tabContext" class="tab-btn" style="flex:1;justify-content:center;" onclick="switchTab('context')">
-          <i class="fas fa-code-branch"></i> Context
-        </button>
-        <button id="tabTimeline" class="tab-btn" style="flex:1;justify-content:center;" onclick="switchTab('timeline')">
-          <i class="fas fa-chart-bar"></i> Trace
-        </button>
-      </div>
+    <div class="drawer-hdr">
+      <span>Inspector</span>
     </div>
-
-    <!-- Inspector Tab -->
     <div class="panel-body" id="ic"></div>
+  </aside>
+</section>
 
-    <!-- Context Tab -->
-    <div class="panel-body" id="contextPanel" style="display:none;">
-      <div class="flex items-center justify-between gap-1 mb-2">
-        <span class="section-label" style="margin:0;color:var(--blue);"><i class="fas fa-code-branch mr-1"></i> Live Context</span>
-        <div class="flex items-center gap-1">
-          <button class="btn btn-sm" title="Expand All" onclick="expandAllCtx(true)"><i class="fas fa-plus-square"></i></button>
-          <button class="btn btn-sm" title="Collapse All" onclick="expandAllCtx(false)"><i class="fas fa-minus-square"></i></button>
-          <button class="btn btn-sm" title="Copy JSON" onclick="copyText(JSON.stringify(_lastContextObj||{},null,2),'Context copied')"><i class="fas fa-copy"></i></button>
-          <button class="btn btn-sm btn-danger" title="Reset Session State" onclick="resetSessionState()"><i class="fas fa-rotate"></i></button>
+<!-- ═══════════════════════════════════════════════════════
+     VIEW 3: CONTEXT (Full-Stage Flat ctx Explorer)
+     ═══════════════════════════════════════════════════════ -->
+<section class="main-view" id="viewContext">
+  <div class="ctx-layout">
+    <aside class="ctx-sidebar">
+      <div class="flex items-center justify-between mb-1">
+        <span class="text-xs font-bold" style="color:var(--text-focus);">CTX MOUNTS</span>
+        <button type="button" class="btn btn-icon" style="width:26px;height:26px;" title="Refresh" onclick="showContext(false)"><i class="fas fa-rotate"></i></button>
+      </div>
+      <div class="ctx-mount-list" id="ctxMountList"></div>
+    </aside>
+
+    <div class="ctx-main">
+      <div class="ctx-topbar">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="font-mono text-xs font-bold truncate" style="color:var(--text-focus);" id="ctxPathTitle">/</span>
+          <input class="palette-search" id="ctxFilterInp" style="width:220px;padding:5px 10px;" type="text" placeholder="Filter..." oninput="_ctxFilter=this.value;renderContextView();">
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" class="btn btn-sm active" id="btnCtxBubble" onclick="setCtxViewMode('bubble')">Bubble</button>
+          <button type="button" class="btn btn-sm" id="btnCtxTree" onclick="setCtxViewMode('tree')">Tree</button>
+          <button type="button" class="btn btn-sm" id="btnCtxJson" onclick="setCtxViewMode('json')">JSON</button>
+          <button type="button" class="btn btn-sm" title="Copy JSON" onclick="copyText(JSON.stringify(_lastContextObj||{},null,2),'Copied')"><i class="fas fa-copy"></i></button>
+          <button type="button" class="btn btn-sm btn-danger" title="Reset Session" onclick="resetSessionState()"><i class="fas fa-rotate"></i></button>
         </div>
       </div>
-      <input class="input-box mb-3" type="text" placeholder="Filter keys or values..." oninput="_ctxFilter=this.value;renderContextTree();">
-      <div id="contextTreeBody"></div>
+      <div class="ctx-content" id="contextPanel">
+        <div class="ctx-inner" id="contextTreeBody"></div>
+      </div>
     </div>
-
-    <!-- Timeline Tab -->
-    <div class="panel-body" id="timelinePanel" style="display:none;"></div>
-  </aside>
-</div>
+  </div>
+</section>
 
 <!-- Bundle File Editor Modal -->
 <div id="editorOverlay" class="editor-modal-overlay" style="display:none;" onclick="if(event.target===this)closeFileEditor()">
@@ -206,21 +269,23 @@
     <div class="editor-header">
       <div class="flex items-center gap-2 min-w-0 flex-1">
         <span class="editor-path text-xs font-mono truncate" style="color:var(--cyan);"></span>
-        <span class="editor-size text-[10px]" style="color:var(--text-dim);"></span>
-        <span id="editorSaveBadge" class="text-[10px] font-mono">Saved</span>
+        <span class="editor-size text-[11.5px]" style="color:var(--text-dim);"></span>
+        <span id="editorSaveBadge" class="text-[11.5px] font-mono">Saved</span>
       </div>
       <div class="flex items-center gap-2">
+        <button class="btn btn-sm" id="btnEditorPreview" style="display:none;" onclick="toggleEditorMarkdownPreview()"><i class="fas fa-eye"></i> Preview</button>
         <button class="btn btn-primary btn-sm" onclick="clearTimeout(_editorSaveTimer);autoSave();"><i class="fas fa-save"></i> Save</button>
         <button class="btn btn-sm" onclick="closeFileEditor()" title="Close (Esc)">&times; Close</button>
       </div>
     </div>
-    <div class="editor-wrap">
+    <div class="editor-wrap" id="editorWrap">
       <pre class="editor-gutter" id="editorGutter">1</pre>
       <div class="editor-code-area">
         <pre class="editor-highlight" id="editorHighlight"></pre>
-        <textarea class="editor-textarea" id="editorTextarea" spellcheck="false" placeholder="Loading..." oninput="onEditorChange()" onscroll="syncEditorScroll()"></textarea>
+        <textarea class="editor-textarea" id="editorTextarea" wrap="off" spellcheck="false" placeholder="Loading..." oninput="onEditorChange()" onscroll="syncEditorScroll()"></textarea>
       </div>
     </div>
+    <div class="editor-md-preview md-body" id="editorMdPreview" style="display:none;"></div>
   </div>
 </div>
 
@@ -228,15 +293,14 @@
 <div id="runModalOverlay" class="editor-modal-overlay" style="display:none;" onclick="if(event.target===this)closeRunModal()">
   <div class="studio-modal">
     <div class="editor-header">
-      <span class="text-xs font-bold" style="color:var(--text-focus);"><i class="fas fa-play mr-1" style="color:var(--blue);"></i> Run Graph with Payload</span>
+      <span class="text-xs font-bold" style="color:var(--text-focus);"><i class="fas fa-play mr-1" style="color:var(--blue);"></i> Payload</span>
       <button class="btn btn-sm" onclick="closeRunModal()">&times;</button>
     </div>
     <div style="padding:14px;">
-      <div class="text-[11px] mb-2" style="color:var(--text-dim);">Enter JSON (or plain text, wrapped as <code>{"payload": ...}</code>):</div>
       <textarea id="runPayloadInput" class="input-box" rows="6" style="font-size:12px;"></textarea>
       <div class="flex justify-end gap-2 mt-3">
         <button class="btn btn-sm" onclick="closeRunModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" onclick="runFromModal()"><i class="fas fa-play"></i> Execute</button>
+        <button class="btn btn-primary btn-sm" onclick="runFromModal()"><i class="fas fa-play"></i> Run</button>
       </div>
     </div>
   </div>
@@ -246,30 +310,35 @@
 <div id="shortcutsModalOverlay" class="editor-modal-overlay" style="display:none;" onclick="if(event.target===this)closeShortcutsModal()">
   <div class="studio-modal">
     <div class="editor-header">
-      <span class="text-xs font-bold" style="color:var(--text-focus);"><i class="fas fa-keyboard mr-1" style="color:var(--cyan);"></i> Keyboard Shortcuts</span>
+      <span class="text-xs font-bold" style="color:var(--text-focus);"><i class="fas fa-keyboard mr-1" style="color:var(--cyan);"></i> Shortcuts</span>
       <button class="btn btn-sm" onclick="closeShortcutsModal()">&times;</button>
     </div>
     <div style="padding:14px;font-size:12px;" class="space-y-2">
       <div class="flex justify-between"><span>Run Graph</span><span class="kbd-hint">r</span></div>
       <div class="flex justify-between"><span>Fit Graph to View</span><span class="kbd-hint">0</span></div>
       <div class="flex justify-between"><span>Center Selected Node</span><span class="kbd-hint">F</span></div>
+      <div class="flex justify-between"><span>Box Select Nodes</span><span class="kbd-hint">Shift + Drag</span></div>
+      <div class="flex justify-between"><span>Group Selected Nodes</span><span class="kbd-hint">Ctrl+G</span></div>
       <div class="flex justify-between"><span>Duplicate Selected Node</span><span class="kbd-hint">Ctrl+D</span></div>
       <div class="flex justify-between"><span>Delete Node / Edge</span><span class="kbd-hint">Del / Backspace</span></div>
       <div class="flex justify-between"><span>Undo / Redo</span><span class="kbd-hint">Ctrl+Z / Ctrl+Shift+Z</span></div>
       <div class="flex justify-between"><span>Zoom Canvas</span><span class="kbd-hint">Ctrl + Wheel</span></div>
-      <div class="flex justify-between"><span>Save File in Editor</span><span class="kbd-hint">Ctrl+S</span></div>
-      <div class="flex justify-between"><span>Clear Selection / Close Modal</span><span class="kbd-hint">Esc</span></div>
+      <div class="flex justify-between"><span>Save File</span><span class="kbd-hint">Ctrl+S</span></div>
+      <div class="flex justify-between"><span>Clear Selection / Close</span><span class="kbd-hint">Esc</span></div>
     </div>
   </div>
 </div>
 
 <script src="/static/api.js"></script>
+<script src="/static/js/markdown.js"></script>
 <script src="/static/js/state.js"></script>
 <script src="/static/js/ws.js"></script>
 <script src="/static/js/canvas.js"></script>
 <script src="/static/js/inspector.js"></script>
+<script src="/static/js/chat_bridge.js"></script>
 <script src="/static/js/panels.js"></script>
 <script src="/static/js/editor.js"></script>
+<script src="/static/js/shader.js"></script>
 <script src="/static/js/app.js"></script>
 </body>
 </html>

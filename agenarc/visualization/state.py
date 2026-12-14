@@ -8,6 +8,7 @@ Tracks graph execution state including:
 - Execution timeline
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -58,7 +59,7 @@ class GraphStateTracker:
         self._current_node_id: str | None = None
         self._start_time: str | None = None
         self._end_time: str | None = None
-        self._timeline: list[TimelineEvent] = []
+        self._timeline: deque[TimelineEvent] = deque(maxlen=500)
 
     def reset(self) -> None:
         """Reset all tracked state."""
@@ -70,7 +71,7 @@ class GraphStateTracker:
         self._current_node_id = None
         self._start_time = None
         self._end_time = None
-        self._timeline = []
+        self._timeline.clear()
 
     def start_execution(self, execution_id: str) -> None:
         """Mark execution as started."""
@@ -80,9 +81,15 @@ class GraphStateTracker:
         self._add_timeline_event("execution:start", None, {"executionId": execution_id})
 
     def end_execution(self, status: str) -> None:
-        """Mark execution as ended."""
+        """Mark execution as ended and settle any lingering running nodes."""
         self._status = status
+        self._current_node_id = None
         self._end_time = datetime.now().isoformat()
+        if status in ("timeout", "failed", "stopped"):
+            settled = NodeStatus.FAILED if status in ("timeout", "failed") else NodeStatus.PENDING
+            for nid, ns in list(self._node_statuses.items()):
+                if ns == NodeStatus.RUNNING:
+                    self._node_statuses[nid] = settled
         self._add_timeline_event("execution:end", None, {"executionId": self._execution_id, "status": status})
 
     def update_node_status(self, node_id: str, status: NodeStatus) -> None:
@@ -115,7 +122,7 @@ class GraphStateTracker:
             current_node_id=self._current_node_id,
             start_time=self._start_time,
             end_time=self._end_time,
-            timeline=self._timeline.copy(),
+            timeline=list(self._timeline),
         )
 
     def get_node_status(self, node_id: str) -> NodeStatus:

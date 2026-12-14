@@ -406,71 +406,69 @@ class TestInputTemperature:
 class TestOfferExampleProject:
     """Tests for _offer_example_project."""
 
-    # The example directory exists at D:\AgenArc\examples\my_first_agent.agrc
-    # so _offer_example_project will find it naturally. We only need to mock
-    # Path.home() to avoid writes to the real home, and shutil.copytree to
-    # avoid actual filesystem copy.
-
-    @patch("agenarc.cli.commands.init.shutil.copytree")
-    @patch("pathlib.Path.home")
     @patch("builtins.input")
-    def test_input_y_creates_project(
-        self, mock_input: MagicMock, mock_home: MagicMock, mock_copytree: MagicMock
-    ) -> None:
-        """Test that 'y' input triggers example project creation."""
+    def test_input_y_creates_project(self, mock_input: MagicMock, tmp_path: Path) -> None:
+        """Test that 'y' input creates an example project in home directory."""
         mock_input.return_value = "y"
-        mock_home.return_value = Path("C:\\fake\\home")
+        with patch("pathlib.Path.home", return_value=tmp_path):
+            _offer_example_project()
 
-        _offer_example_project()
+        dest = tmp_path / "my_agent.agrc"
+        assert dest.is_dir()
+        assert (dest / "flow.json").is_file()
+        assert (dest / "manifest.json").is_file()
 
-        mock_copytree.assert_called_once()
-        # Destination should be ~/my_agent.agrc
-        args, _ = mock_copytree.call_args
-        dest = args[1]
-        assert "my_agent.agrc" in str(dest)
-
+    @patch("agenarc.cli.commands.new.create_agrc_template")
     @patch("agenarc.cli.commands.init.shutil.copytree")
     @patch("builtins.input")
-    def test_input_n_skips(self, mock_input: MagicMock, mock_copytree: MagicMock) -> None:
+    def test_input_n_skips(
+        self,
+        mock_input: MagicMock,
+        mock_copytree: MagicMock,
+        mock_create_template: MagicMock,
+    ) -> None:
         """Test that 'n' input skips example project creation."""
         mock_input.return_value = "n"
         _offer_example_project()
         mock_copytree.assert_not_called()
+        mock_create_template.assert_not_called()
 
-    @patch("agenarc.cli.commands.init.shutil.copytree")
     @patch("builtins.input")
-    def test_input_yes_creates(self, mock_input: MagicMock, mock_copytree: MagicMock) -> None:
+    def test_input_yes_creates(self, mock_input: MagicMock, tmp_path: Path) -> None:
         """Test that 'yes' also triggers project creation."""
         mock_input.return_value = "yes"
-        # Need to mock home to avoid filesystem operations
-        with patch("pathlib.Path.home", return_value=Path("C:\\fake\\home")):
+        with patch("pathlib.Path.home", return_value=tmp_path):
             _offer_example_project()
-            mock_copytree.assert_called_once()
 
-    @patch("agenarc.cli.commands.init.shutil.copytree")
-    @patch("pathlib.Path.home")
+        assert (tmp_path / "my_agent.agrc" / "flow.json").is_file()
+
     @patch("builtins.input")
-    def test_default_y_creates(self, mock_input: MagicMock, mock_home: MagicMock, mock_copytree: MagicMock) -> None:
+    def test_default_y_creates(self, mock_input: MagicMock, tmp_path: Path) -> None:
         """Test that default (empty input) also creates project."""
         mock_input.return_value = ""
-        mock_home.return_value = Path("C:\\fake\\home")
-        # _get_input returns default "y" when empty
-        _offer_example_project()
-        mock_copytree.assert_called_once()
+        with patch("pathlib.Path.home", return_value=tmp_path):
+            _offer_example_project()
 
-    @patch("pathlib.Path.home")
+        assert (tmp_path / "my_agent.agrc" / "flow.json").is_file()
+
+    @patch("agenarc.cli.commands.new.create_agrc_template")
+    @patch("agenarc.cli.commands.init.shutil.copytree")
     @patch("builtins.input")
-    def test_respects_existing_destination(self, mock_input: MagicMock, mock_home: MagicMock) -> None:
-        """Test that existing destination skips copy."""
+    def test_respects_existing_destination(
+        self,
+        mock_input: MagicMock,
+        mock_copytree: MagicMock,
+        mock_create_template: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test that existing destination skips copy and template generation."""
         mock_input.return_value = "y"
-        mock_home.return_value = Path("C:\\fake\\home")
+        (tmp_path / "my_agent.agrc").mkdir()
+        with patch("pathlib.Path.home", return_value=tmp_path):
+            _offer_example_project()
 
-        # Make dest.exists() return True so copy is skipped
-        with patch("pathlib.Path.exists") as mock_exists:
-            mock_exists.return_value = True
-            with patch("agenarc.cli.commands.init.shutil.copytree") as mock_copytree:
-                _offer_example_project()
-                mock_copytree.assert_not_called()
+        mock_copytree.assert_not_called()
+        mock_create_template.assert_not_called()
 
 
 # =============================================================================
